@@ -3720,849 +3720,72 @@
                         }
                     });
                     updateHarianHadirButtonState();
+                    updateKetuntasanLeaveModeUI();
                 }
             } catch (err) {
-                console.warn('Gagal mengambil data kehadiran dari Spreadsheet:', err);
+                console.warn('Gagal memuat data kehadiran dari Spreadsheet:', err);
             }
         }
 
-        function mergeTeacherDirectoryWithStaff(existingList) {
-            const codedEntries = Object.entries(TEACHER_DIRECTORY)
-                .sort((a, b) => Number(a[0]) - Number(b[0]))
-                .map(([kode, info]) => `${kode}. ${info.name}`);
-
-            const codedNormSet = new Set(codedEntries.map(n => normalizeTeacherName(n)));
-            const extraStaff = (existingList || []).filter(item => {
-                const raw = String(item || '').trim();
-                if (!raw) return false;
-                if (/^\d+\s*\./.test(raw)) return false;
-                return !codedNormSet.has(normalizeTeacherName(raw));
-            });
-            return [...codedEntries, ...extraStaff];
-        }
-
-        function applySchedulePayload(payload, sourceLabel = 'Spreadsheet') {
-            if (!payload || typeof payload !== 'object') return false;
-            let updated = false;
-
-            if (Array.isArray(payload.kodeGuru) && payload.kodeGuru.length > 0) {
-                const nextDir = {};
-                payload.kodeGuru.forEach(item => {
-                    const kode = parseInt(item.kode, 10);
-                    const nama = String(item.nama || item.name || '').trim();
-                    const mapel = String(item.mapel || '').trim();
-                    const pin = String(item.pin || '').trim();
-                    if (!isNaN(kode) && kode > 0 && nama) {
-                        nextDir[kode] = { name: nama, mapel: mapel };
-                        if (pin) {
-                            TEACHER_PINS[`${kode}. ${nama}`] = pin;
-                        }
-                    }
-                });
-                if (Object.keys(nextDir).length > 0) {
-                    TEACHER_DIRECTORY = nextDir;
-                    daftarMapel = [...new Set(Object.values(TEACHER_DIRECTORY).map(t => t.mapel).filter(Boolean))];
-                    updated = true;
-                }
-            }
-
-            if (Array.isArray(payload.daftarGuru) && payload.daftarGuru.length > 0) {
-                daftarGuru = [...new Set(payload.daftarGuru.map(s => String(s).trim()).filter(Boolean))];
-                updated = true;
-            } else if (updated) {
-                daftarGuru = mergeTeacherDirectoryWithStaff(daftarGuru);
-            }
-
-            if (payload.teacherPins && typeof payload.teacherPins === 'object') {
-                Object.entries(payload.teacherPins).forEach(([k, v]) => {
-                    const cleanKey = String(k || '').trim();
-                    const cleanVal = String(v || '').trim();
-                    if (cleanKey && cleanVal) {
-                        TEACHER_PINS[cleanKey] = cleanVal;
-                        updated = true;
-                    }
-                });
-            }
-            if (payload.adminPin && String(payload.adminPin).trim().length >= 4) {
-                ADMIN_PIN = String(payload.adminPin).trim();
-                updated = true;
-            }
-
-            if (Array.isArray(payload.jadwal) && payload.jadwal.length > 0) {
-                const classOrder = [];
-                const classSet = new Set();
-                const parsedEntries = [];
-
-                payload.jadwal.forEach(item => {
-                    const dayNum = normalizeDayNumber(item.hari);
-                    const jamKe = parseInt(item.jamKe, 10);
-                    const kelas = String(item.kelas || '').trim().toUpperCase();
-                    const kodeGuru = parseInt(item.kodeGuru, 10);
-                    if (!dayNum || isNaN(jamKe) || jamKe < 1 || !kelas || isNaN(kodeGuru) || kodeGuru < 1) return;
-                    if (!classSet.has(kelas)) {
-                        classSet.add(kelas);
-                        classOrder.push(kelas);
-                    }
-                    parsedEntries.push({ dayNum, jamKe, kelas, kodeGuru });
-                });
-
-                if (classOrder.length > 0 && parsedEntries.length > 0) {
-                    classOrder.sort((a, b) => a.localeCompare(b, 'id', { numeric: true }));
-                    SCHEDULE_CLASSES = classOrder;
-                    daftarKelas = [...SCHEDULE_CLASSES];
-
-                    const nextMatrix = {};
-                    parsedEntries.forEach(({ dayNum, jamKe, kelas, kodeGuru }) => {
-                        if (!nextMatrix[dayNum]) nextMatrix[dayNum] = {};
-                        if (!nextMatrix[dayNum][jamKe]) {
-                            nextMatrix[dayNum][jamKe] = new Array(SCHEDULE_CLASSES.length).fill(0);
-                        }
-                        const idx = SCHEDULE_CLASSES.indexOf(kelas);
-                        if (idx !== -1) nextMatrix[dayNum][jamKe][idx] = kodeGuru;
-                    });
-                    MASTER_SCHEDULE_2026 = nextMatrix;
-                    updated = true;
-                }
-            }
-
-            if (Array.isArray(payload.jamPelajaran)) {
-                const nextTimeMap = {};
-                payload.jamPelajaran.forEach(t => {
-                    const dayNum = normalizeDayNumber(t.hari);
-                    const jamKe = parseInt(t.jamKe, 10);
-                    const startMin = parseTimeToMinutes(t.mulai);
-                    const endMin = parseTimeToMinutes(t.selesai);
-                    if (dayNum && !isNaN(jamKe) && jamKe >= 1 && startMin !== null && endMin !== null && endMin > startMin) {
-                        if (!nextTimeMap[dayNum]) nextTimeMap[dayNum] = {};
-                        nextTimeMap[dayNum][jamKe] = { start: startMin, end: endMin };
-                    }
-                });
-                DYNAMIC_TIME_SCHEDULE = nextTimeMap;
-                if (Object.keys(nextTimeMap).length > 0) updated = true;
-            }
-
-            if (payload.durasiJam !== undefined && payload.durasiJam !== null) {
-                const parsedDur = parseInt(payload.durasiJam, 10);
-                if (!isNaN(parsedDur) && parsedDur >= 10 && parsedDur <= 120) {
-                    localStorage.setItem('lessonDurationMinutes', parsedDur);
-                    updated = true;
-                }
-            }
-
-            if (updated) {
-                scheduleDataSource = sourceLabel;
-                ensureAllTeacherPinsPopulated();
-                try {
-                    localStorage.setItem('cachedSpreadsheetSchedule', JSON.stringify(serializeCurrentSchedulePayload()));
-                    localStorage.setItem('cachedLoginPins', JSON.stringify({
-                        adminPin: ADMIN_PIN,
-                        teacherPins: { ...TEACHER_PINS }
-                    }));
-                } catch (e) {
-                    console.warn('Gagal menyimpan cache jadwal lokal:', e);
-                }
-                updateDurationUI();
-                updateSelectOptions();
-                renderAdminLists();
-                renderAdminPinManager();
-                renderAdminScheduleManager();
-                updateScheduleSyncUI();
-            }
-            return updated;
-        }
-
-        function serializeCurrentSchedulePayload() {
-            ensureAllTeacherPinsPopulated();
-            const kodeGuru = Object.entries(TEACHER_DIRECTORY)
-                .sort((a, b) => Number(a[0]) - Number(b[0]))
-                .map(([kode, info]) => ({
-                    kode: Number(kode),
-                    nama: info.name || '',
-                    mapel: info.mapel || '',
-                    pin: getPinForTeacher(`${kode}. ${info.name}`)
-                }));
-
-            const jadwal = [];
-            Object.entries(MASTER_SCHEDULE_2026).forEach(([dayStr, periods]) => {
-                const dayName = DAY_NAMES[Number(dayStr)] || dayStr;
-                Object.entries(periods || {}).forEach(([jamStr, rowArr]) => {
-                    if (!Array.isArray(rowArr)) return;
-                    rowArr.forEach((kode, idx) => {
-                        const kelas = SCHEDULE_CLASSES[idx];
-                        if (kelas && Number(kode) > 0) {
-                            jadwal.push({
-                                hari: dayName,
-                                jamKe: Number(jamStr),
-                                kelas: kelas,
-                                kodeGuru: Number(kode)
-                            });
-                        }
-                    });
-                });
-            });
-
-            const jamPelajaran = [];
-            Object.entries(DYNAMIC_TIME_SCHEDULE || {}).forEach(([dayStr, periods]) => {
-                const dayName = DAY_NAMES[Number(dayStr)] || dayStr;
-                Object.entries(periods || {}).forEach(([jamStr, slot]) => {
-                    if (slot && typeof slot.start === 'number' && typeof slot.end === 'number') {
-                        jamPelajaran.push({
-                            hari: dayName,
-                            jamKe: Number(jamStr),
-                            mulai: formatMinutesToHHMM(slot.start),
-                            selesai: formatMinutesToHHMM(slot.end)
-                        });
-                    }
-                });
-            });
-
-            return {
-                kodeGuru,
-                jadwal,
-                jamPelajaran,
-                daftarGuru: [...daftarGuru],
-                teacherPins: { ...TEACHER_PINS },
-                adminPin: ADMIN_PIN,
-                durasiJam: getLessonDurationMinutes()
-            };
-        }
-
-        function updateScheduleSyncUI() {
-            const badge = document.getElementById('schedule-source-badge');
-            const statGuru = document.getElementById('sync-stat-guru');
-            const statKelas = document.getElementById('sync-stat-kelas');
-            const statHari = document.getElementById('sync-stat-hari');
-            const statJam = document.getElementById('sync-stat-jam');
-
-            if (badge) badge.innerText = `Sumber: ${scheduleDataSource}`;
-            if (statGuru) statGuru.innerText = `${Object.keys(TEACHER_DIRECTORY).length} Guru`;
-            if (statKelas) statKelas.innerText = `${SCHEDULE_CLASSES.length} Kelas`;
-
-            const activeDays = Object.keys(MASTER_SCHEDULE_2026)
-                .map(Number)
-                .filter(d => MASTER_SCHEDULE_2026[d] && Object.keys(MASTER_SCHEDULE_2026[d]).length > 0)
-                .sort((a, b) => a - b)
-                .map(d => DAY_NAMES[d] || d);
-            if (statHari) {
-                statHari.innerText = activeDays.length > 0 ? activeDays.join(', ') : '-';
-            }
-            const customTimeDays = Object.keys(DYNAMIC_TIME_SCHEDULE || {}).filter(d => Object.keys(DYNAMIC_TIME_SCHEDULE[d] || {}).length > 0);
-            if (statJam) {
-                statJam.innerText = customTimeDays.length > 0
-                    ? `Kustom (${customTimeDays.length} Hari)`
-                    : `Otomatis (${getLessonDurationMinutes()} Menit/Jam)`;
-            }
-        }
-
-        window.syncScheduleFromSpreadsheet = async function(silent = false) {
-            if (!SPREADSHEET_WEBAPP_URL) {
-                if (!silent) showModal('Info', 'URL Google Apps Script belum diatur.');
-                return false;
-            }
-            if (!silent) showProcessLoader();
-            try {
-                const url = `${SPREADSHEET_WEBAPP_URL}?action=getScheduleData&_t=${Date.now()}`;
-                const res = await fetch(url);
-                if (!res.ok) throw new Error(`HTTP ${res.status}`);
-                const data = await res.json();
-                const applied = applySchedulePayload(data, 'Google Spreadsheet');
-                if (!silent) {
-                    hideProcessLoader();
-                    if (applied) {
-                        showModal('Sinkronisasi Berhasil', `Berhasil memuat ${Object.keys(TEACHER_DIRECTORY).length} kode guru dan ${SCHEDULE_CLASSES.length} kelas dari Spreadsheet.`);
-                    } else {
-                        showModal('Info', 'Sheet jadwal di Spreadsheet masih kosong. Data bawaan tetap digunakan.');
-                    }
-                }
-                return applied;
-            } catch (err) {
-                console.warn('Gagal menyinkronkan jadwal dari Spreadsheet:', err);
-                if (!silent) {
-                    hideProcessLoader();
-                    showModal('Gagal Sinkronisasi', 'Tidak dapat mengambil data jadwal dari Google Spreadsheet. Pastikan Apps Script sudah di-deploy dengan akses Anyone.');
-                }
-                return false;
-            }
-        };
-
-        // =========================================================================
-        // FITUR UPLOAD OTOMATIS JADWAL & KODE GURU (EXCEL .XLSX/.XLS / .CSV)
-        // =========================================================================
-        function isClassToken(val) {
-            const s = String(val || '').trim().toUpperCase().replace(/^KELAS\s*/i, '');
-            return /^(7|8|9)[A-Z]{1,2}$/.test(s) || /^[IVX]{1,3}[\s\-]?[A-Z]{1,2}$/.test(s);
-        }
-
-        function normalizeClassToken(val) {
-            let s = String(val || '').trim().toUpperCase().replace(/^KELAS\s*/i, '').replace(/\s+/g, '');
-            s = s.replace(/^VII([A-Z])$/, '7$1').replace(/^VIII([A-Z])$/, '8$1').replace(/^IX([A-Z])$/, '9$1');
-            return s;
-        }
-
-        function romanLevelToNumber(val) {
-            const s = String(val || '').trim().toUpperCase();
-            if (/\bVII\b|\bKELAS\s*7\b|^7$/.test(s)) return '7';
-            if (/\bVIII\b|\bKELAS\s*8\b|^8$/.test(s)) return '8';
-            if (/\bIX\b|\bKELAS\s*9\b|^9$/.test(s)) return '9';
-            return '';
-        }
-
-        function readWorkbookSheets(file) {
-            return new Promise((resolve, reject) => {
-                if (typeof XLSX === 'undefined') {
-                    reject('Pustaka pembaca Excel belum termuat. Periksa koneksi internet Anda.');
-                    return;
-                }
-                const reader = new FileReader();
-                reader.onload = (e) => {
-                    try {
-                        const data = new Uint8Array(e.target.result);
-                        const wb = XLSX.read(data, { type: 'array' });
-                        const sheets = wb.SheetNames.map(name => ({
-                            name,
-                            rows: XLSX.utils.sheet_to_json(wb.Sheets[name], { header: 1, defval: '' })
-                        }));
-                        resolve(sheets);
-                    } catch (err) {
-                        reject('Gagal membaca file. Pastikan file berformat .xlsx, .xls, atau .csv yang valid.');
-                    }
-                };
-                reader.onerror = () => reject('Gagal membuka file dari perangkat.');
-                reader.readAsArrayBuffer(file);
-            });
-        }
-
-        function parseTeacherCodeSheet(rows) {
-            const found = [];
-            if (!Array.isArray(rows) || rows.length === 0) return found;
-
-            let kodeCol = -1;
-            let namaCol = -1;
-            let mapelCol = -1;
-            let pinCol = -1;
-            let startRow = 0;
-
-            for (let r = 0; r < Math.min(rows.length, 15); r++) {
-                const row = rows[r] || [];
-                for (let c = 0; c < row.length; c++) {
-                    const cell = String(row[c] || '').trim().toLowerCase();
-                    if (!cell) continue;
-                    if (kodeCol === -1 && /^(kode|no|nomor|kode\s*guru|id)$/.test(cell)) kodeCol = c;
-                    if (namaCol === -1 && /(nama\s*guru|nama\s*lengkap|^nama$|^guru$)/.test(cell)) namaCol = c;
-                    if (mapelCol === -1 && /(mapel|mata\s*pelajaran|bidang|pelajaran)/.test(cell)) mapelCol = c;
-                    if (pinCol === -1 && /^(pin|password|sandi|kode\s*login)$/.test(cell)) pinCol = c;
-                }
-                if (kodeCol !== -1 && namaCol !== -1) {
-                    startRow = r + 1;
-                    break;
-                }
-            }
-
-            if (kodeCol === -1 || namaCol === -1) {
-                for (let r = 0; r < rows.length; r++) {
-                    const row = rows[r] || [];
-                    const c0 = parseInt(String(row[0] || '').trim(), 10);
-                    const c1 = String(row[1] || '').trim();
-                    if (!isNaN(c0) && c0 > 0 && c0 <= 500 && c1.length >= 3 && !/^\d+$/.test(c1)) {
-                        kodeCol = 0;
-                        namaCol = 1;
-                        mapelCol = row.length >= 3 ? 2 : -1;
-                        startRow = r;
-                        break;
-                    }
-                }
-            }
-
-            if (kodeCol === -1 || namaCol === -1) return found;
-
-            const seenCodes = new Set();
-            for (let r = startRow; r < rows.length; r++) {
-                const row = rows[r] || [];
-                const kode = parseInt(String(row[kodeCol] || '').trim(), 10);
-                const nama = String(row[namaCol] || '').trim();
-                const mapel = mapelCol !== -1 ? String(row[mapelCol] || '').trim() : '';
-                const pin = pinCol !== -1 ? String(row[pinCol] || '').trim() : '';
-                if (!isNaN(kode) && kode > 0 && nama && !seenCodes.has(kode)) {
-                    seenCodes.add(kode);
-                    found.push({ kode, nama, mapel, pin });
-                }
-            }
-            return found;
-        }
-
-        function parseScheduleSheet(rows, teacherMapByCode, teacherCodeByNormName) {
-            const jadwal = [];
-            const jamPelajaranMap = {};
-            const classesFound = new Set();
-            if (!Array.isArray(rows) || rows.length === 0) return { jadwal, jamPelajaran: [], classesFound };
-
-            let nextAutoCode = Math.max(0, ...Object.keys(teacherMapByCode).map(Number)) + 1;
-
-            const resolveOrCreateTeacherCode = (cellVal) => {
-                const raw = String(cellVal || '').trim();
-                if (!raw || raw === '-' || raw === '0') return null;
-                if (/^(upacara|istirahat|pembiasaan|mbg|sholat|shalat|ekskul|kosong|libur)$/i.test(raw)) return null;
-
-                const numMatch = raw.match(/^(?:kode\s*)?(\d{1,3})$/i);
-                if (numMatch) {
-                    const code = parseInt(numMatch[1], 10);
-                    if (code > 0) {
-                        if (!teacherMapByCode[code]) {
-                            teacherMapByCode[code] = { kode: code, nama: `Guru Kode ${code}`, mapel: '' };
-                        }
-                        return code;
-                    }
-                }
-
-                const prefixed = raw.match(/^(\d{1,3})\s*[\.\-\)]\s*(.+)$/);
-                if (prefixed) {
-                    const code = parseInt(prefixed[1], 10);
-                    const namePart = prefixed[2].trim();
-                    if (!teacherMapByCode[code]) {
-                        teacherMapByCode[code] = { kode: code, nama: namePart, mapel: '' };
-                        teacherCodeByNormName[normalizeTeacherName(namePart)] = code;
-                    }
-                    return code;
-                }
-
-                const norm = normalizeTeacherName(raw);
-                if (!norm || norm.length < 2) return null;
-                if (teacherCodeByNormName[norm]) return teacherCodeByNormName[norm];
-
-                for (const [knownNorm, knownCode] of Object.entries(teacherCodeByNormName)) {
-                    if (knownNorm && (knownNorm.includes(norm) || norm.includes(knownNorm))) {
-                        return knownCode;
-                    }
-                }
-
-                const assignedCode = nextAutoCode++;
-                teacherMapByCode[assignedCode] = { kode: assignedCode, nama: raw, mapel: '' };
-                teacherCodeByNormName[norm] = assignedCode;
-                return assignedCode;
-            };
-
-            const extractTimeRange = (row) => {
-                for (let c = 0; c < Math.min(row.length, 6); c++) {
-                    const txt = String(row[c] || '').trim().replace(/\./g, ':');
-                    const m = txt.match(/(\d{1,2}:\d{2})\s*[-–]\s*(\d{1,2}:\d{2})/);
-                    if (m) {
-                        const s = parseTimeToMinutes(m[1]);
-                        const e = parseTimeToMinutes(m[2]);
-                        if (s !== null && e !== null && e > s) {
-                            return { mulai: formatMinutesToHHMM(s), selesai: formatMinutesToHHMM(e) };
-                        }
-                    }
-                }
-                return null;
-            };
-
-            let longHeaderIdx = -1;
-            let colHari = -1, colJam = -1, colKelas = -1, colGuru = -1;
-            for (let r = 0; r < Math.min(rows.length, 15); r++) {
-                const row = rows[r] || [];
-                let h = -1, j = -1, k = -1, g = -1;
-                row.forEach((cell, idx) => {
-                    const txt = String(cell || '').trim().toLowerCase();
-                    if (/^(hari|day)$/.test(txt)) h = idx;
-                    else if (/^(jam|jam\s*ke|jamke|les|period)$/.test(txt)) j = idx;
-                    else if (/^(kelas|rombel|class)$/.test(txt)) k = idx;
-                    else if (/^(kode\s*guru|guru|nama\s*guru|kode)$/.test(txt)) g = idx;
-                });
-                if (h !== -1 && j !== -1 && k !== -1 && g !== -1) {
-                    longHeaderIdx = r;
-                    colHari = h; colJam = j; colKelas = k; colGuru = g;
-                    break;
-                }
-            }
-
-            if (longHeaderIdx !== -1) {
-                for (let r = longHeaderIdx + 1; r < rows.length; r++) {
-                    const row = rows[r] || [];
-                    const dayNum = normalizeDayNumber(row[colHari]);
-                    const jamKe = parseInt(String(row[colJam] || '').trim(), 10);
-                    const kelas = normalizeClassToken(row[colKelas]);
-                    const kodeGuru = resolveOrCreateTeacherCode(row[colGuru]);
-                    if (dayNum && !isNaN(jamKe) && jamKe >= 1 && kelas && kodeGuru) {
-                        classesFound.add(kelas);
-                        jadwal.push({ hari: DAY_NAMES[dayNum], jamKe, kelas, kodeGuru });
-                    }
-                }
-                if (jadwal.length > 0) {
-                    return { jadwal, jamPelajaran: [], classesFound };
-                }
-            }
-
-            let matrixHeaderRow = -1;
-            let classCols = {};
-            for (let r = 0; r < Math.min(rows.length, 20); r++) {
-                const row = rows[r] || [];
-                const prevRow = r > 0 ? (rows[r - 1] || []) : [];
-                const foundCols = {};
-                let currentLevelPrefix = '';
-                let prevRowLevelPrefix = '';
-
-                row.forEach((cell, c) => {
-                    const rawCell = String(cell || '').trim();
-                    const prevCell = String(prevRow[c] || '').trim();
-                    const lvlPrev = romanLevelToNumber(prevCell);
-                    if (lvlPrev) prevRowLevelPrefix = lvlPrev;
-
-                    const lvl = romanLevelToNumber(rawCell);
-                    if (lvl) currentLevelPrefix = lvl;
-
-                    if (isClassToken(rawCell)) {
-                        foundCols[c] = normalizeClassToken(rawCell);
-                    } else if (/^[A-J]$/i.test(rawCell)) {
-                        const prefix = currentLevelPrefix || prevRowLevelPrefix;
-                        if (prefix) {
-                            foundCols[c] = `${prefix}${rawCell.toUpperCase()}`;
-                        }
-                    }
-                });
-
-                if (Object.keys(foundCols).length >= 3) {
-                    matrixHeaderRow = r;
-                    classCols = foundCols;
-                    break;
-                }
-            }
-
-            if (matrixHeaderRow !== -1) {
-                let currentDay = null;
-                let autoPeriodCounter = 0;
-
-                for (let r = matrixHeaderRow + 1; r < rows.length; r++) {
-                    const row = rows[r] || [];
-                    if (!row.some(cell => String(cell || '').trim() !== '')) continue;
-
-                    // Deteksi pergantian hari pada beberapa kolom awal
-                    for (let c = 0; c < Math.min(row.length, 4); c++) {
-                        if (classCols[c]) continue;
-                        const detectedDay = normalizeDayNumber(row[c]);
-                        if (detectedDay) {
-                            if (detectedDay !== currentDay) {
-                                currentDay = detectedDay;
-                                autoPeriodCounter = 0;
-                            }
-                            break;
-                        }
-                    }
-                    if (!currentDay) continue;
-
-                    // Deteksi nomor Jam Ke-
-                    let jamKe = null;
-                    for (let c = 0; c < Math.min(row.length, 5); c++) {
-                        if (classCols[c]) continue;
-                        const txt = String(row[c] || '').trim();
-                        const jamMatch = txt.match(/^(?:jam\s*(?:ke)?\s*[\-\:\.]?\s*)?(\d{1,2})$/i);
-                        if (jamMatch) {
-                            const num = parseInt(jamMatch[1], 10);
-                            if (num >= 1 && num <= 15) {
-                                jamKe = num;
-                                break;
-                            }
-                        }
-                    }
-
-                    // Cek apakah baris ini memiliki data guru di kolom kelas
-                    let rowSlotsCount = 0;
-                    const rowEntries = [];
-                    Object.entries(classCols).forEach(([colIdxStr, kelas]) => {
-                        const kodeGuru = resolveOrCreateTeacherCode(row[Number(colIdxStr)]);
-                        if (kodeGuru) {
-                            rowSlotsCount++;
-                            rowEntries.push({ kelas, kodeGuru });
-                        }
-                    });
-
-                    if (rowSlotsCount === 0) continue;
-
-                    if (!jamKe) {
-                        autoPeriodCounter++;
-                        jamKe = autoPeriodCounter;
-                    } else {
-                        autoPeriodCounter = jamKe;
-                    }
-
-                    const timeRange = extractTimeRange(row);
-                    if (timeRange) {
-                        const key = `${currentDay}_${jamKe}`;
-                        if (!jamPelajaranMap[key]) {
-                            jamPelajaranMap[key] = {
-                                hari: DAY_NAMES[currentDay],
-                                jamKe,
-                                mulai: timeRange.mulai,
-                                selesai: timeRange.selesai
-                            };
-                        }
-                    }
-
-                    rowEntries.forEach(({ kelas, kodeGuru }) => {
-                        classesFound.add(kelas);
-                        jadwal.push({
-                            hari: DAY_NAMES[currentDay],
-                            jamKe,
-                            kelas,
-                            kodeGuru
-                        });
-                    });
-                }
-            }
-
-            return {
-                jadwal,
-                jamPelajaran: Object.values(jamPelajaranMap),
-                classesFound
-            };
-        }
-
-        window.handleSmartScheduleFileChange = async function() {
-            const jadwalFile = document.getElementById('smart-upload-jadwal-input')?.files?.[0] || null;
-            const guruFile = document.getElementById('smart-upload-guru-input')?.files?.[0] || null;
-
-            const jadwalLabel = document.getElementById('smart-upload-jadwal-label');
-            const guruLabel = document.getElementById('smart-upload-guru-label');
-            if (jadwalLabel) jadwalLabel.innerText = jadwalFile ? `✓ ${jadwalFile.name}` : 'Klik untuk pilih file jadwal...';
-            if (guruLabel) guruLabel.innerText = guruFile ? `✓ ${guruFile.name}` : 'Klik untuk pilih file kode guru (opsional)...';
-
-            if (!jadwalFile && !guruFile) return;
-
-            showProcessLoader();
-            try {
-                const allSheets = [];
-                if (guruFile) {
-                    const sheets = await readWorkbookSheets(guruFile);
-                    sheets.forEach(s => allSheets.push({ ...s, source: 'guru' }));
-                }
-                if (jadwalFile) {
-                    const sheets = await readWorkbookSheets(jadwalFile);
-                    sheets.forEach(s => allSheets.push({ ...s, source: 'jadwal' }));
-                }
-
-                // 1. Pindai kode guru dari seluruh sheet
-                const teacherMapByCode = {};
-                const teacherCodeByNormName = {};
-
-                // Gunakan direktori guru aktif sebagai fallback referensi awal
-                Object.entries(TEACHER_DIRECTORY).forEach(([kodeStr, info]) => {
-                    const kode = Number(kodeStr);
-                    teacherMapByCode[kode] = { kode, nama: info.name, mapel: info.mapel || '' };
-                    const norm = normalizeTeacherName(info.name);
-                    if (norm) teacherCodeByNormName[norm] = kode;
-                });
-
-                let uploadedTeacherCodesCount = 0;
-                const uploadedTeacherMap = {};
-                allSheets.forEach(sh => {
-                    const parsedTeachers = parseTeacherCodeSheet(sh.rows);
-                    if (parsedTeachers.length > 0) {
-                        parsedTeachers.forEach(t => {
-                            uploadedTeacherMap[t.kode] = t;
-                            teacherMapByCode[t.kode] = t;
-                            const norm = normalizeTeacherName(t.nama);
-                            if (norm) teacherCodeByNormName[norm] = t.kode;
-                        });
-                    }
-                });
-                uploadedTeacherCodesCount = Object.keys(uploadedTeacherMap).length;
-
-                // 2. Pindai jadwal dari seluruh sheet
-                let combinedJadwal = [];
-                let combinedJam = [];
-                const combinedClasses = new Set();
-
-                allSheets.forEach(sh => {
-                    const res = parseScheduleSheet(sh.rows, teacherMapByCode, teacherCodeByNormName);
-                    if (res.jadwal.length > 0) {
-                        combinedJadwal = combinedJadwal.concat(res.jadwal);
-                        combinedJam = combinedJam.concat(res.jamPelajaran);
-                        res.classesFound.forEach(c => combinedClasses.add(c));
-                    }
-                });
-
-                const finalKodeGuru = uploadedTeacherCodesCount > 0
-                    ? Object.values(uploadedTeacherMap).sort((a, b) => a.kode - b.kode)
-                    : Object.values(teacherMapByCode).sort((a, b) => a.kode - b.kode);
-
-                // Pastikan kode guru yang muncul di jadwal selalu tercatat di kodeGuru
-                const finalCodeSet = new Set(finalKodeGuru.map(g => g.kode));
-                combinedJadwal.forEach(slot => {
-                    if (!finalCodeSet.has(slot.kodeGuru) && teacherMapByCode[slot.kodeGuru]) {
-                        finalKodeGuru.push(teacherMapByCode[slot.kodeGuru]);
-                        finalCodeSet.add(slot.kodeGuru);
-                    }
-                });
-                finalKodeGuru.sort((a, b) => a.kode - b.kode);
-
-                hideProcessLoader();
-
-                if (combinedJadwal.length === 0 && uploadedTeacherCodesCount === 0) {
-                    showModal('Format Tidak Dikenali', 'Sistem tidak menemukan tabel jadwal atau daftar kode guru pada file tersebut. Gunakan tombol "Download Template Excel" sebagai contoh format.');
-                    return;
-                }
-
-                pendingSmartUpload = {
-                    kodeGuru: finalKodeGuru,
-                    jadwal: combinedJadwal,
-                    jamPelajaran: combinedJam
-                };
-
-                const previewBox = document.getElementById('smart-upload-preview');
-                const statGuru = document.getElementById('smart-stat-guru');
-                const statKelas = document.getElementById('smart-stat-kelas');
-                const statSlots = document.getElementById('smart-stat-slots');
-                const statJam = document.getElementById('smart-stat-jam');
-                const detailsEl = document.getElementById('smart-upload-details');
-
-                if (statGuru) statGuru.innerText = String(finalKodeGuru.length);
-                if (statKelas) statKelas.innerText = String(combinedClasses.size || SCHEDULE_CLASSES.length);
-                if (statSlots) statSlots.innerText = String(combinedJadwal.length);
-                if (statJam) statJam.innerText = combinedJam.length > 0 ? `${combinedJam.length} Slot Waktu` : 'Otomatis';
-
-                if (detailsEl) {
-                    const sortedClasses = Array.from(combinedClasses).sort((a, b) => a.localeCompare(b, 'id', { numeric: true }));
-                    const daysSet = [...new Set(combinedJadwal.map(j => j.hari))];
-                    detailsEl.innerHTML = `
-                        <div><strong>Hari terdeteksi:</strong> ${daysSet.length > 0 ? daysSet.join(', ') : '-'}</div>
-                        <div><strong>Daftar kelas (${sortedClasses.length}):</strong> ${sortedClasses.length > 0 ? sortedClasses.join(', ') : 'Tetap menggunakan kelas aktif'}</div>
-                        <div><strong>Contoh kode guru:</strong> ${finalKodeGuru.slice(0, 4).map(g => `${g.kode}. ${g.nama}`).join(' | ')}${finalKodeGuru.length > 4 ? ' ...' : ''}</div>
-                    `;
-                }
-
-                if (previewBox) previewBox.classList.remove('hidden');
-            } catch (err) {
-                hideProcessLoader();
-                showModal('Gagal Membaca File', typeof err === 'string' ? err : 'Terjadi kesalahan saat memindai file Excel/CSV.');
-            }
-        };
-
-        window.resetSmartUploadState = function() {
-            pendingSmartUpload = null;
-            const jadwalInput = document.getElementById('smart-upload-jadwal-input');
-            const guruInput = document.getElementById('smart-upload-guru-input');
-            const jadwalLabel = document.getElementById('smart-upload-jadwal-label');
-            const guruLabel = document.getElementById('smart-upload-guru-label');
-            const previewBox = document.getElementById('smart-upload-preview');
-
-            if (jadwalInput) jadwalInput.value = '';
-            if (guruInput) guruInput.value = '';
-            if (jadwalLabel) jadwalLabel.innerText = 'Klik untuk pilih file jadwal...';
-            if (guruLabel) guruLabel.innerText = 'Klik untuk pilih file kode guru (opsional)...';
-            if (previewBox) previewBox.classList.add('hidden');
-        };
-
-        window.applySmartUploadedSchedule = async function() {
-            if (!pendingSmartUpload) {
-                showModal('Info', 'Belum ada file jadwal yang siap diterapkan.');
-                return;
-            }
-            const payloadToApply = { ...pendingSmartUpload };
-            const applied = applySchedulePayload(payloadToApply, 'Upload Excel/CSV');
-            if (!applied) {
-                showModal('Peringatan', 'Data file tidak memiliki perubahan jadwal atau kode guru yang valid.');
-                return;
-            }
-            resetSmartUploadState();
-            await persistAdminScheduleChanges(
-                'Jadwal Berhasil Diterapkan',
-                `Data jadwal (${SCHEDULE_CLASSES.length} kelas) dan ${Object.keys(TEACHER_DIRECTORY).length} kode guru berhasil diterapkan & disinkronkan.`
-            );
-        };
-
-        window.downloadSmartExcelTemplate = function() {
-            if (typeof XLSX === 'undefined') {
-                showModal('Info', 'Pustaka Excel belum termuat. Gunakan fitur "Download CSV Jadwal Aktif" pada tab 4.');
-                return;
-            }
-            try {
-                const payload = serializeCurrentSchedulePayload();
-                const wb = XLSX.utils.book_new();
-
-                const guruRows = [['Kode', 'Nama', 'Mapel', 'PIN']];
-                payload.kodeGuru.forEach(g => guruRows.push([g.kode, g.nama, g.mapel || '', g.pin || '']));
-                const wsGuru = XLSX.utils.aoa_to_sheet(guruRows);
-                XLSX.utils.book_append_sheet(wb, wsGuru, 'KodeGuru');
-
-                const jadwalRows = [['Hari', 'JamKe', 'Kelas', 'KodeGuru']];
-                payload.jadwal.forEach(j => jadwalRows.push([j.hari, j.jamKe, j.kelas, j.kodeGuru]));
-                const wsJadwal = XLSX.utils.aoa_to_sheet(jadwalRows);
-                XLSX.utils.book_append_sheet(wb, wsJadwal, 'Jadwal');
-
-                const jamRows = [['Hari', 'JamKe', 'Mulai', 'Selesai']];
-                if (payload.jamPelajaran.length > 0) {
-                    payload.jamPelajaran.forEach(t => jamRows.push([t.hari, t.jamKe, t.mulai, t.selesai]));
-                } else {
-                    [1, 2, 3, 4, 5].forEach(d => {
-                        const map = getDefaultTimeMapForDay(d);
-                        Object.entries(map).forEach(([jk, slot]) => {
-                            jamRows.push([DAY_NAMES[d], Number(jk), formatMinutesToHHMM(slot.start), formatMinutesToHHMM(slot.end)]);
-                        });
-                    });
-                }
-                const wsJam = XLSX.utils.aoa_to_sheet(jamRows);
-                XLSX.utils.book_append_sheet(wb, wsJam, 'JamPelajaran');
-
-                XLSX.writeFile(wb, 'Template_Jadwal_SMPN1_Cimalaka.xlsx');
-            } catch (err) {
-                console.error('Gagal membuat template Excel:', err);
-                showModal('Gagal', 'Tidak dapat mengunduh template Excel saat ini.');
-            }
-        };
-
-        // =========================================================================
-        // PEMETAAN WAKTU JAM PELAJARAN DEFAULT & PENYIMPANAN KETUNTASAN MENGAJAR
-        // =========================================================================
+        // === Pemetaan Waktu Jam Pelajaran Default Berdasarkan Durasi Aktif ===
         function getDefaultTimeMapForDay(dayOfWeek) {
             const dur = getLessonDurationMinutes();
-            const map = {};
             const daySched = MASTER_SCHEDULE_2026[dayOfWeek] || {};
-            const schedPeriodCount = Object.keys(daySched).length;
+            const masterMax = Object.keys(daySched).length > 0
+                ? Math.max(...Object.keys(daySched).map(Number).filter(n => !isNaN(n)))
+                : 0;
 
-            let totalPeriods = 9;
             let startMin = 7 * 60; // 07:00
-            let breaks = { 4: 20, 7: 15 };
+            let periodCount = 9;
+            let breaks = { 3: 20, 6: 20 };
 
             if (dayOfWeek === 1) {
-                totalPeriods = Math.max(8, schedPeriodCount);
-                startMin = 7 * 60 + 40; // 07:40 setelah upacara
-                breaks = { 4: 20 };
+                startMin = 7 * 60 + 40; // Senin setelah upacara (07:40)
+                periodCount = Math.max(8, masterMax);
+                breaks = { 3: 20, 6: 20 };
             } else if (dayOfWeek === 5) {
-                totalPeriods = Math.max(4, schedPeriodCount);
-                startMin = 7 * 60 + 30; // 07:30 setelah pembiasaan Jumat
+                startMin = 7 * 60 + 30; // Jumat setelah pembiasaan (07:30)
+                periodCount = Math.max(4, masterMax);
                 breaks = { 2: 15 };
             } else if (dayOfWeek === 6) {
-                totalPeriods = Math.max(6, schedPeriodCount);
                 startMin = 7 * 60;
+                periodCount = Math.max(6, masterMax);
                 breaks = { 3: 15 };
             } else {
-                totalPeriods = Math.max(9, schedPeriodCount);
+                periodCount = Math.max(9, masterMax);
             }
 
+            const map = {};
             let cursor = startMin;
-            for (let p = 1; p <= totalPeriods; p++) {
-                map[p] = { start: cursor, end: cursor + dur };
-                cursor += dur;
-                if (breaks[p]) {
-                    cursor += breaks[p];
-                }
+            for (let p = 1; p <= periodCount; p++) {
+                const pStart = cursor;
+                const pEnd = pStart + dur;
+                map[p] = { start: pStart, end: pEnd };
+                cursor = pEnd + (breaks[p] || 0);
             }
             return map;
         }
 
+        function updateScheduleSyncUI() {
+            const countEl = document.getElementById('admin-sched-class-count');
+            if (countEl) countEl.innerText = String(SCHEDULE_CLASSES.length);
+        }
+
+        // === Simpan Data Ketuntasan Mengajar ===
         async function saveKetuntasanData() {
             const date = document.getElementById('ket-date')?.value || getLocalDateStr();
-            const name = document.getElementById('ket-name')?.value;
+            const name = document.getElementById('ket-name')?.value || '';
             let mapel = document.getElementById('form-mapel')?.value || '';
             const kelas = document.getElementById('form-kelas')?.value || '';
             let jamKe = document.getElementById('form-jam-ke')?.value || '';
-            const kehadiranKelas = document.getElementById('form-kehadiran-kelas')?.value || 'Hadir';
-            const photoKelas = document.getElementById('form-photo-kelas')?.value || '';
+            const kehadiranKelas = document.getElementById('form-kehadiran-kelas')?.value || '';
+            const photoDataUrl = document.getElementById('form-photo-kelas')?.value || '';
             const tercapai = document.getElementById('form-tercapai')?.value || 'Y';
             const msgBox = document.getElementById('ket-message');
 
-            if (!name || !kelas) {
+            if (!name || !kelas || !kehadiranKelas) {
                 hideProcessLoader();
-                showModal('Data Belum Lengkap', 'Pastikan Nama Guru dan Kelas sudah terpilih.');
+                showModal('Data Belum Lengkap', 'Pastikan Nama, Kelas, dan Status Kehadiran di Kelas sudah dipilih.');
                 return;
             }
 
@@ -4579,7 +3802,7 @@
             }
 
             const now = new Date();
-            const waktuInput = now.toLocaleTimeString('id-ID', {
+            const timeNow = now.toLocaleTimeString('id-ID', {
                 hour: '2-digit',
                 minute: '2-digit',
                 second: '2-digit'
@@ -4591,8 +3814,8 @@
                 jamKe: jamKe,
                 kehadiranKelas: kehadiranKelas,
                 tercapai: tercapai,
-                hasPhoto: Boolean(photoKelas),
-                waktuInput: waktuInput
+                hasPhoto: Boolean(photoDataUrl),
+                recordedAt: timeNow
             };
 
             try {
@@ -4616,17 +3839,17 @@
                     jamKe: jamKe,
                     kehadiranKelas: kehadiranKelas,
                     tercapai: tercapai,
-                    waktuInput: waktuInput,
-                    photo: photoKelas
+                    waktu: timeNow,
+                    foto: photoDataUrl
                 });
 
-                let existingRecord = allAttendanceData.find(d =>
+                let existing = allAttendanceData.find(d =>
                     String(d.date || '').trim() === String(date).trim() &&
                     String(d.name || '').trim().toLowerCase() === String(name).trim().toLowerCase()
                 );
-                if (existingRecord) {
-                    if (!Array.isArray(existingRecord.sessions)) existingRecord.sessions = [];
-                    existingRecord.sessions.push(sessionEntry);
+                if (existing) {
+                    if (!Array.isArray(existing.sessions)) existing.sessions = [];
+                    existing.sessions.push(sessionEntry);
                 } else {
                     allAttendanceData.push({
                         date: date,
@@ -4639,41 +3862,501 @@
                 }
 
                 saveToWeeklyScheduleCache(date, name, kelas, mapel, jamKe);
-
                 hideProcessLoader();
-                showDoneOverlay();
 
-                if (msgBox) {
-                    msgBox.innerText = `Ketuntasan kelas ${kelas} (Jam Ke-${jamKe}, ${kehadiranKelas}) berhasil disimpan pada ${waktuInput}.`;
-                    msgBox.classList.remove('hidden', 'bg-red-100', 'text-red-700');
-                    msgBox.classList.add('bg-green-100', 'text-green-700');
-                    setTimeout(() => msgBox.classList.add('hidden'), 5000);
-                }
-
-                // Reset foto bukti agar sesi berikutnya bersih
                 const photoInput = document.getElementById('form-photo-kelas');
                 const indicator = document.getElementById('photo-indicator-kelas');
                 if (photoInput) photoInput.value = '';
                 if (indicator) indicator.classList.add('hidden');
+
+                if (msgBox) {
+                    msgBox.innerText = `Ketuntasan kelas ${kelas} (Jam Ke-${jamKe}) berhasil dicatat: ${kehadiranKelas}.`;
+                    msgBox.classList.remove('hidden', 'bg-red-100', 'text-red-700');
+                    msgBox.classList.add('bg-green-100', 'text-green-700');
+                    setTimeout(() => msgBox.classList.add('hidden'), 4000);
+                }
+
+                showDoneOverlay();
             } catch (err) {
-                console.error('Gagal menyimpan ketuntasan mengajar:', err);
+                console.error('Gagal menyimpan ketuntasan:', err);
                 hideProcessLoader();
                 showModal('Gagal Menyimpan', 'Terjadi kesalahan saat menyimpan data ketuntasan mengajar.');
             }
         }
 
-        // =========================================================================
-        // PANEL ADMIN: PENGATURAN JADWAL, KELAS, JAM, KODE GURU, & IMPORT CSV
-        // =========================================================================
+        // === Pembaca File Excel (.xlsx/.xls) dan CSV ===
+        function parseCSVTextToRows(csvText) {
+            const rows = [];
+            let currentRow = [];
+            let currentCell = '';
+            let inQuotes = false;
+            const text = String(csvText || '').replace(/^\uFEFF/, '');
+
+            for (let i = 0; i < text.length; i++) {
+                const ch = text[i];
+                const next = text[i + 1];
+                if (inQuotes) {
+                    if (ch === '"' && next === '"') {
+                        currentCell += '"';
+                        i++;
+                    } else if (ch === '"') {
+                        inQuotes = false;
+                    } else {
+                        currentCell += ch;
+                    }
+                } else {
+                    if (ch === '"') {
+                        inQuotes = true;
+                    } else if (ch === ',' || ch === ';') {
+                        currentRow.push(currentCell.trim());
+                        currentCell = '';
+                    } else if (ch === '\r' && next === '\n') {
+                        currentRow.push(currentCell.trim());
+                        rows.push(currentRow);
+                        currentRow = [];
+                        currentCell = '';
+                        i++;
+                    } else if (ch === '\n' || ch === '\r') {
+                        currentRow.push(currentCell.trim());
+                        rows.push(currentRow);
+                        currentRow = [];
+                        currentCell = '';
+                    } else {
+                        currentCell += ch;
+                    }
+                }
+            }
+            if (currentCell.length > 0 || currentRow.length > 0) {
+                currentRow.push(currentCell.trim());
+                rows.push(currentRow);
+            }
+            return rows.filter(r => r.some(cell => String(cell || '').trim() !== ''));
+        }
+
+        function readWorkbookSheets(file) {
+            return new Promise((resolve, reject) => {
+                if (!file) {
+                    reject('File tidak ditemukan.');
+                    return;
+                }
+                const ext = (file.name.split('.').pop() || '').toLowerCase();
+                const reader = new FileReader();
+
+                reader.onerror = () => reject('Gagal membaca file dari perangkat.');
+
+                if (ext === 'csv') {
+                    reader.onload = (e) => {
+                        try {
+                            const rows = parseCSVTextToRows(e.target.result);
+                            resolve([{ name: file.name, rows }]);
+                        } catch (err) {
+                            reject('Format file CSV tidak dapat dibaca.');
+                        }
+                    };
+                    reader.readAsText(file, 'UTF-8');
+                    return;
+                }
+
+                if (typeof XLSX === 'undefined') {
+                    reject('Library pembaca Excel (SheetJS) belum termuat. Gunakan file .csv atau periksa koneksi internet Anda.');
+                    return;
+                }
+
+                reader.onload = (e) => {
+                    try {
+                        const data = new Uint8Array(e.target.result);
+                        const wb = XLSX.read(data, { type: 'array' });
+                        const sheets = wb.SheetNames.map(sheetName => {
+                            const ws = wb.Sheets[sheetName];
+                            const rows = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '' });
+                            return { name: sheetName, rows };
+                        });
+                        resolve(sheets);
+                    } catch (err) {
+                        reject('File Excel rusak atau formatnya tidak didukung.');
+                    }
+                };
+                reader.readAsArrayBuffer(file);
+            });
+        }
+
+        // === Smart Upload Jadwal & Kode Guru (Excel / CSV) ===
+        window.downloadSmartExcelTemplate = function() {
+            try {
+                if (typeof XLSX === 'undefined') {
+                    exportScheduleCSV();
+                    return;
+                }
+                const wb = XLSX.utils.book_new();
+
+                // Sheet 1: Jadwal
+                const jadwalRows = [['Hari', 'JamKe', 'Kelas', 'KodeGuru']];
+                Object.keys(MASTER_SCHEDULE_2026).map(Number).sort((a, b) => a - b).forEach(dayNum => {
+                    const dayName = DAY_NAMES[dayNum] || String(dayNum);
+                    const periods = MASTER_SCHEDULE_2026[dayNum] || {};
+                    Object.keys(periods).map(Number).sort((a, b) => a - b).forEach(p => {
+                        const arr = periods[p] || [];
+                        arr.forEach((code, idx) => {
+                            if (code && SCHEDULE_CLASSES[idx]) {
+                                jadwalRows.push([dayName, p, SCHEDULE_CLASSES[idx], code]);
+                            }
+                        });
+                    });
+                });
+                const wsJadwal = XLSX.utils.aoa_to_sheet(jadwalRows);
+                XLSX.utils.book_append_sheet(wb, wsJadwal, 'Jadwal');
+
+                // Sheet 2: KodeGuru
+                const guruRows = [['Kode', 'Nama', 'Mapel', 'PIN']];
+                Object.keys(TEACHER_DIRECTORY).map(Number).sort((a, b) => a - b).forEach(kode => {
+                    const info = TEACHER_DIRECTORY[kode];
+                    const fullName = `${kode}. ${info.name}`;
+                    guruRows.push([kode, info.name, info.mapel || '', getPinForTeacher(fullName)]);
+                });
+                const wsGuru = XLSX.utils.aoa_to_sheet(guruRows);
+                XLSX.utils.book_append_sheet(wb, wsGuru, 'KodeGuru');
+
+                // Sheet 3: JamPelajaran
+                const jamRows = [['Hari', 'JamKe', 'Mulai', 'Selesai']];
+                [1, 2, 3, 4, 5].forEach(dayNum => {
+                    const map = (DYNAMIC_TIME_SCHEDULE[dayNum] && Object.keys(DYNAMIC_TIME_SCHEDULE[dayNum]).length > 0)
+                        ? DYNAMIC_TIME_SCHEDULE[dayNum]
+                        : getDefaultTimeMapForDay(dayNum);
+                    Object.keys(map).map(Number).sort((a, b) => a - b).forEach(p => {
+                        jamRows.push([
+                            DAY_NAMES[dayNum],
+                            p,
+                            formatMinutesToHHMM(map[p].start),
+                            formatMinutesToHHMM(map[p].end)
+                        ]);
+                    });
+                });
+                const wsJam = XLSX.utils.aoa_to_sheet(jamRows);
+                XLSX.utils.book_append_sheet(wb, wsJam, 'JamPelajaran');
+
+                XLSX.writeFile(wb, 'Template_Jadwal_SMPN1_Cimalaka.xlsx');
+            } catch (err) {
+                console.error('Gagal membuat template Excel:', err);
+                showModal('Gagal', 'Tidak dapat membuat file template Excel.');
+            }
+        };
+
+        function parseSheetsForSmartUpload(sheets) {
+            const parsedTeachers = {};
+            const parsedPins = {};
+            const parsedScheduleEntries = [];
+            const parsedTimeSchedule = {};
+            const detectedClassesSet = new Set();
+
+            sheets.forEach(sheet => {
+                const rows = sheet.rows || [];
+                if (rows.length === 0) return;
+
+                // 1. Cek apakah sheet ini berisi JamPelajaran (Hari, JamKe, Mulai, Selesai)
+                let timeHeaderIdx = -1;
+                let tDayCol = -1, tJamCol = -1, tStartCol = -1, tEndCol = -1;
+                for (let r = 0; r < Math.min(rows.length, 8); r++) {
+                    const row = rows[r] || [];
+                    row.forEach((cell, c) => {
+                        const txt = String(cell || '').trim().toLowerCase();
+                        if (/^hari$/.test(txt)) tDayCol = c;
+                        else if (/^jam\s*ke$|^jam$|^jamke$/.test(txt)) tJamCol = c;
+                        else if (/^mulai$|^start$|^awal$/.test(txt)) tStartCol = c;
+                        else if (/^selesai$|^end$|^akhir$/.test(txt)) tEndCol = c;
+                    });
+                    if (tDayCol !== -1 && tJamCol !== -1 && tStartCol !== -1 && tEndCol !== -1) {
+                        timeHeaderIdx = r;
+                        break;
+                    }
+                    tDayCol = tJamCol = tStartCol = tEndCol = -1;
+                }
+                if (timeHeaderIdx !== -1) {
+                    for (let r = timeHeaderIdx + 1; r < rows.length; r++) {
+                        const row = rows[r] || [];
+                        const dNum = normalizeDayNumber(row[tDayCol]);
+                        const pNum = parseInt(String(row[tJamCol] || '').replace(/\D/g, ''), 10);
+                        const sMin = parseTimeToMinutes(row[tStartCol]);
+                        const eMin = parseTimeToMinutes(row[tEndCol]);
+                        if (dNum && !isNaN(pNum) && sMin !== null && eMin !== null && eMin > sMin) {
+                            if (!parsedTimeSchedule[dNum]) parsedTimeSchedule[dNum] = {};
+                            parsedTimeSchedule[dNum][pNum] = { start: sMin, end: eMin };
+                        }
+                    }
+                    return;
+                }
+
+                // 2. Cek apakah sheet ini berisi KodeGuru (Kode, Nama, Mapel, PIN)
+                let guruHeaderIdx = -1;
+                let gKodeCol = -1, gNamaCol = -1, gMapelCol = -1, gPinCol = -1;
+                for (let r = 0; r < Math.min(rows.length, 8); r++) {
+                    const row = rows[r] || [];
+                    row.forEach((cell, c) => {
+                        const txt = String(cell || '').trim().toLowerCase();
+                        if (/^(kode|kode\s*guru|no)$/.test(txt)) gKodeCol = c;
+                        else if (/^(nama|nama\s*guru|guru)$/.test(txt)) gNamaCol = c;
+                        else if (/^(mapel|mata\s*pelajaran|pelajaran)$/.test(txt)) gMapelCol = c;
+                        else if (/^(pin|password|sandi)$/.test(txt)) gPinCol = c;
+                    });
+                    if (gKodeCol !== -1 && gNamaCol !== -1) {
+                        guruHeaderIdx = r;
+                        break;
+                    }
+                    gKodeCol = gNamaCol = gMapelCol = gPinCol = -1;
+                }
+                if (guruHeaderIdx !== -1) {
+                    for (let r = guruHeaderIdx + 1; r < rows.length; r++) {
+                        const row = rows[r] || [];
+                        const kode = parseInt(String(row[gKodeCol] || '').trim(), 10);
+                        const nama = String(row[gNamaCol] || '').trim();
+                        const mapel = gMapelCol !== -1 ? String(row[gMapelCol] || '').trim() : '';
+                        const pin = gPinCol !== -1 ? String(row[gPinCol] || '').trim() : '';
+                        if (!isNaN(kode) && kode > 0 && nama) {
+                            parsedTeachers[kode] = { name: nama, mapel: mapel };
+                            if (pin.length >= 4) {
+                                parsedPins[`${kode}. ${nama}`] = pin;
+                            }
+                        }
+                    }
+                    return;
+                }
+
+                // 3. Cek format Jadwal Daftar (Hari, JamKe, Kelas, KodeGuru)
+                let listHeaderIdx = -1;
+                let lDayCol = -1, lJamCol = -1, lKelasCol = -1, lKodeCol = -1;
+                for (let r = 0; r < Math.min(rows.length, 8); r++) {
+                    const row = rows[r] || [];
+                    row.forEach((cell, c) => {
+                        const txt = String(cell || '').trim().toLowerCase();
+                        if (/^hari$/.test(txt)) lDayCol = c;
+                        else if (/^(jam\s*ke|jamke|jam)$/.test(txt)) lJamCol = c;
+                        else if (/^(kelas|rombel)$/.test(txt)) lKelasCol = c;
+                        else if (/^(kode\s*guru|kodeguru|kode|guru)$/.test(txt)) lKodeCol = c;
+                    });
+                    if (lDayCol !== -1 && lJamCol !== -1 && lKelasCol !== -1 && lKodeCol !== -1) {
+                        listHeaderIdx = r;
+                        break;
+                    }
+                    lDayCol = lJamCol = lKelasCol = lKodeCol = -1;
+                }
+                if (listHeaderIdx !== -1) {
+                    for (let r = listHeaderIdx + 1; r < rows.length; r++) {
+                        const row = rows[r] || [];
+                        const dNum = normalizeDayNumber(row[lDayCol]);
+                        const pNum = parseInt(String(row[lJamCol] || '').replace(/\D/g, ''), 10);
+                        const kelas = String(row[lKelasCol] || '').trim().toUpperCase();
+                        const kode = parseInt(String(row[lKodeCol] || '').replace(/\D/g, ''), 10);
+                        if (dNum && !isNaN(pNum) && pNum > 0 && kelas && !isNaN(kode) && kode > 0) {
+                            detectedClassesSet.add(kelas);
+                            parsedScheduleEntries.push({ day: dNum, period: pNum, kelas, kode });
+                        }
+                    }
+                    return;
+                }
+
+                // 4. Cek format Jadwal Matriks (Header berisi nama kelas seperti 7A, 7B, ..., 9I)
+                let matrixHeaderIdx = -1;
+                let classColumns = [];
+                for (let r = 0; r < Math.min(rows.length, 10); r++) {
+                    const row = rows[r] || [];
+                    const found = [];
+                    row.forEach((cell, c) => {
+                        const txt = String(cell || '').trim().toUpperCase().replace(/^KELAS\s*/i, '');
+                        if (/^[789][A-Z]$/.test(txt)) {
+                            found.push({ col: c, kelas: txt });
+                        }
+                    });
+                    if (found.length >= 3) {
+                        matrixHeaderIdx = r;
+                        classColumns = found;
+                        break;
+                    }
+                }
+                if (matrixHeaderIdx !== -1) {
+                    let currentDay = null;
+                    for (let r = matrixHeaderIdx + 1; r < rows.length; r++) {
+                        const row = rows[r] || [];
+                        let pNum = null;
+                        for (let c = 0; c < Math.min(4, classColumns[0].col); c++) {
+                            const val = String(row[c] || '').trim();
+                            const maybeDay = normalizeDayNumber(val);
+                            if (maybeDay) currentDay = maybeDay;
+                            else if (/^\d{1,2}$/.test(val)) pNum = parseInt(val, 10);
+                        }
+                        if (!currentDay || !pNum) continue;
+                        classColumns.forEach(cc => {
+                            const kode = parseInt(String(row[cc.col] || '').replace(/\D/g, ''), 10);
+                            if (!isNaN(kode) && kode > 0) {
+                                detectedClassesSet.add(cc.kelas);
+                                parsedScheduleEntries.push({ day: currentDay, period: pNum, kelas: cc.kelas, kode });
+                            }
+                        });
+                    }
+                }
+            });
+
+            return {
+                teachers: parsedTeachers,
+                pins: parsedPins,
+                entries: parsedScheduleEntries,
+                classes: Array.from(detectedClassesSet).sort((a, b) => a.localeCompare(b, undefined, { numeric: true })),
+                timeSchedule: parsedTimeSchedule
+            };
+        }
+
+        window.handleSmartScheduleFileChange = async function() {
+            const jadwalInput = document.getElementById('smart-upload-jadwal-input');
+            const guruInput = document.getElementById('smart-upload-guru-input');
+            const jadwalLabel = document.getElementById('smart-upload-jadwal-label');
+            const guruLabel = document.getElementById('smart-upload-guru-label');
+            const previewBox = document.getElementById('smart-upload-preview');
+
+            const fileJadwal = jadwalInput?.files?.[0] || null;
+            const fileGuru = guruInput?.files?.[0] || null;
+
+            if (jadwalLabel) jadwalLabel.innerText = fileJadwal ? `✓ ${fileJadwal.name}` : 'Klik untuk pilih file jadwal...';
+            if (guruLabel) guruLabel.innerText = fileGuru ? `✓ ${fileGuru.name}` : 'Klik untuk pilih file kode guru (opsional)...';
+
+            if (!fileJadwal && !fileGuru) {
+                if (previewBox) previewBox.classList.add('hidden');
+                pendingSmartUpload = null;
+                return;
+            }
+
+            showProcessLoader();
+            try {
+                const allSheets = [];
+                if (fileJadwal) {
+                    const s1 = await readWorkbookSheets(fileJadwal);
+                    allSheets.push(...s1);
+                }
+                if (fileGuru) {
+                    const s2 = await readWorkbookSheets(fileGuru);
+                    allSheets.push(...s2);
+                }
+
+                const parsed = parseSheetsForSmartUpload(allSheets);
+                const teacherCount = Object.keys(parsed.teachers).length;
+                const classCount = parsed.classes.length;
+                const slotCount = parsed.entries.length;
+                const timeDayCount = Object.keys(parsed.timeSchedule).length;
+
+                hideProcessLoader();
+
+                if (teacherCount === 0 && slotCount === 0 && timeDayCount === 0) {
+                    pendingSmartUpload = null;
+                    if (previewBox) previewBox.classList.add('hidden');
+                    showModal('Format Tidak Terdeteksi', 'Tidak ditemukan data Jadwal (Hari, JamKe, Kelas, KodeGuru) atau KodeGuru (Kode, Nama, Mapel). Gunakan "Download Template Excel" untuk melihat contoh format.');
+                    return;
+                }
+
+                pendingSmartUpload = parsed;
+                const statGuru = document.getElementById('smart-stat-guru');
+                const statKelas = document.getElementById('smart-stat-kelas');
+                const statSlots = document.getElementById('smart-stat-slots');
+                const statJam = document.getElementById('smart-stat-jam');
+                const detailsEl = document.getElementById('smart-upload-details');
+
+                if (statGuru) statGuru.innerText = String(teacherCount);
+                if (statKelas) statKelas.innerText = String(classCount);
+                if (statSlots) statSlots.innerText = String(slotCount);
+                if (statJam) statJam.innerText = timeDayCount > 0 ? `${timeDayCount} Hari` : 'Bawaan';
+
+                if (detailsEl) {
+                    const lines = [];
+                    if (teacherCount > 0) lines.push(`<div>• Terbaca <strong>${teacherCount}</strong> data Kode/Nama Guru.</div>`);
+                    if (classCount > 0) lines.push(`<div>• Kelas terdeteksi (${classCount}): <strong>${parsed.classes.join(', ')}</strong></div>`);
+                    if (slotCount > 0) lines.push(`<div>• Total <strong>${slotCount}</strong> slot jadwal mengajar siap diterapkan.</div>`);
+                    if (timeDayCount > 0) lines.push(`<div>• Waktu jam pelajaran khusus terbaca untuk <strong>${timeDayCount}</strong> hari.</div>`);
+                    detailsEl.innerHTML = lines.join('');
+                }
+
+                if (previewBox) previewBox.classList.remove('hidden');
+            } catch (err) {
+                hideProcessLoader();
+                pendingSmartUpload = null;
+                showModal('Gagal Membaca File', typeof err === 'string' ? err : 'Terjadi kesalahan saat memproses file.');
+            }
+        };
+
+        window.resetSmartUploadState = function() {
+            pendingSmartUpload = null;
+            const jIn = document.getElementById('smart-upload-jadwal-input');
+            const gIn = document.getElementById('smart-upload-guru-input');
+            const jLbl = document.getElementById('smart-upload-jadwal-label');
+            const gLbl = document.getElementById('smart-upload-guru-label');
+            const prev = document.getElementById('smart-upload-preview');
+            if (jIn) jIn.value = '';
+            if (gIn) gIn.value = '';
+            if (jLbl) jLbl.innerText = 'Klik untuk pilih file jadwal...';
+            if (gLbl) gLbl.innerText = 'Klik untuk pilih file kode guru (opsional)...';
+            if (prev) prev.classList.add('hidden');
+        };
+
+        window.applySmartUploadedSchedule = async function() {
+            if (!pendingSmartUpload) {
+                showModal('Info', 'Belum ada file jadwal yang dipindai.');
+                return;
+            }
+
+            const { teachers, pins, entries, classes, timeSchedule } = pendingSmartUpload;
+
+            if (Object.keys(teachers).length > 0) {
+                TEACHER_DIRECTORY = { ...TEACHER_DIRECTORY, ...teachers };
+                daftarGuru = Object.keys(TEACHER_DIRECTORY)
+                    .map(Number)
+                    .sort((a, b) => a - b)
+                    .map(k => `${k}. ${TEACHER_DIRECTORY[k].name}`);
+                daftarMapel = [...new Set(Object.values(TEACHER_DIRECTORY).map(t => t.mapel).filter(Boolean))];
+            }
+
+            if (Object.keys(pins).length > 0) {
+                Object.assign(TEACHER_PINS, pins);
+            }
+
+            if (classes.length > 0 && entries.length > 0) {
+                SCHEDULE_CLASSES = [...classes];
+                daftarKelas = [...classes];
+                const newMaster = {};
+                entries.forEach(({ day, period, kelas, kode }) => {
+                    if (!newMaster[day]) newMaster[day] = {};
+                    if (!newMaster[day][period]) {
+                        newMaster[day][period] = new Array(SCHEDULE_CLASSES.length).fill(0);
+                    }
+                    const cIdx = SCHEDULE_CLASSES.indexOf(kelas);
+                    if (cIdx !== -1) {
+                        newMaster[day][period][cIdx] = kode;
+                    }
+                });
+                MASTER_SCHEDULE_2026 = newMaster;
+            }
+
+            if (Object.keys(timeSchedule).length > 0) {
+                DYNAMIC_TIME_SCHEDULE = { ...DYNAMIC_TIME_SCHEDULE, ...timeSchedule };
+            }
+
+            scheduleDataSource = 'Upload Excel/CSV Admin';
+            ensureAllTeacherPinsPopulated();
+            updateSelectOptions();
+            renderAdminLists();
+            renderAdminPinManager();
+            renderAdminScheduleManager();
+            resetSmartUploadState();
+
+            await persistAdminScheduleChanges(
+                'Jadwal Berhasil Diterapkan',
+                'Data jadwal, kelas, dan kode guru dari file Excel/CSV berhasil diterapkan dan disimpan.'
+            );
+        };
+
+        // === Pengaturan Jadwal Mengajar Langsung di Panel Admin ===
         window.switchAdminScheduleTab = function(tabName) {
             const tabs = ['jadwal', 'kelas', 'kodeguru', 'csv'];
             tabs.forEach(t => {
                 const panel = document.getElementById(`sched-tab-${t}`);
                 const btn = document.getElementById(`sched-tab-btn-${t}`);
-                const isActive = t === tabName;
-                if (panel) panel.classList.toggle('hidden', !isActive);
+                if (panel) panel.classList.toggle('hidden', t !== tabName);
                 if (btn) {
-                    btn.className = isActive
+                    btn.className = t === tabName
                         ? 'py-2 px-2 rounded-md text-xs font-bold bg-indigo-600 text-white shadow-xs transition-all'
                         : 'py-2 px-2 rounded-md text-xs font-semibold text-gray-600 hover:bg-white transition-all';
                 }
@@ -4681,31 +4364,12 @@
 
             if (tabName === 'jadwal') renderAdminClassScheduleEditor();
             else if (tabName === 'kelas') {
-                renderAdminClassTags();
+                renderAdminScheduleClasses();
                 renderAdminTimeEditor();
             } else if (tabName === 'kodeguru') {
                 renderAdminTeacherCodeList();
             }
         };
-
-        function renderAdminClassTags() {
-            const countEl = document.getElementById('admin-sched-class-count');
-            const tagsEl = document.getElementById('admin-sched-class-tags');
-            if (countEl) countEl.innerText = String(SCHEDULE_CLASSES.length);
-            if (!tagsEl) return;
-
-            tagsEl.innerHTML = '';
-            SCHEDULE_CLASSES.forEach(cls => {
-                const escaped = String(cls).replace(/'/g, "\\'");
-                const tag = document.createElement('span');
-                tag.className = 'inline-flex items-center gap-1 bg-white border border-indigo-200 text-indigo-800 text-xs font-bold px-2.5 py-1 rounded-lg shadow-2xs';
-                tag.innerHTML = `
-                    <span>${cls}</span>
-                    <button type="button" onclick="removeAdminScheduleClass('${escaped}')" class="text-red-500 hover:text-red-700 font-bold ml-0.5" title="Hapus kelas ${cls}">&times;</button>
-                `;
-                tagsEl.appendChild(tag);
-            });
-        }
 
         function renderAdminScheduleManager() {
             const classSelect = document.getElementById('admin-sched-class');
@@ -4722,70 +4386,69 @@
                     classSelect.value = prev;
                 }
             }
+            updateScheduleSyncUI();
             renderAdminClassScheduleEditor();
-            renderAdminClassTags();
+            renderAdminScheduleClasses();
             renderAdminTimeEditor();
             renderAdminTeacherCodeList();
-            updateScheduleSyncUI();
         }
 
         window.renderAdminClassScheduleEditor = function() {
             const dayNum = parseInt(document.getElementById('admin-sched-day')?.value || '1', 10);
             const kelas = document.getElementById('admin-sched-class')?.value || SCHEDULE_CLASSES[0];
             const container = document.getElementById('admin-sched-periods-container');
-            if (!container) return;
+            if (!container || !kelas) return;
 
             const classIdx = SCHEDULE_CLASSES.indexOf(kelas);
             if (!MASTER_SCHEDULE_2026[dayNum]) MASTER_SCHEDULE_2026[dayNum] = {};
             const daySched = MASTER_SCHEDULE_2026[dayNum];
+            const existingPeriods = Object.keys(daySched).map(Number).filter(n => !isNaN(n)).sort((a, b) => a - b);
+            const maxP = existingPeriods.length > 0 ? Math.max(...existingPeriods) : (dayNum === 5 ? 4 : 8);
 
-            const periodKeys = Object.keys(daySched).map(Number).sort((a, b) => a - b);
-            const maxPeriods = periodKeys.length > 0 ? Math.max(...periodKeys) : (dayNum === 5 ? 4 : 8);
-
-            const sortedCodes = Object.entries(TEACHER_DIRECTORY).sort((a, b) => Number(a[0]) - Number(b[0]));
+            const sortedCodes = Object.keys(TEACHER_DIRECTORY).map(Number).sort((a, b) => a - b);
+            const optionsHtml = [
+                '<option value="0">-- Kosong / Tidak Ada Guru --</option>',
+                ...sortedCodes.map(c => `<option value="${c}">${c}. ${TEACHER_DIRECTORY[c].name} (${TEACHER_DIRECTORY[c].mapel || '-'})</option>`)
+            ].join('');
 
             container.innerHTML = '';
-            for (let p = 1; p <= maxPeriods; p++) {
-                const currentCode = (daySched[p] && classIdx !== -1) ? (Number(daySched[p][classIdx]) || 0) : 0;
-                const row = document.createElement('div');
-                row.className = 'flex items-center gap-2 bg-gray-50 border border-gray-200 rounded-lg px-3 py-2';
+            for (let p = 1; p <= maxP; p++) {
+                const rowArr = daySched[p] || [];
+                const currentCode = classIdx !== -1 ? (Number(rowArr[classIdx]) || 0) : 0;
 
-                let optionsHtml = '<option value="0">-- Kosong / Tidak Ada Guru --</option>';
-                sortedCodes.forEach(([kode, info]) => {
-                    const selected = Number(kode) === currentCode ? 'selected' : '';
-                    const mapelTxt = info.mapel ? ` (${info.mapel})` : '';
-                    optionsHtml += `<option value="${kode}" ${selected}>${kode}. ${info.name}${mapelTxt}</option>`;
-                });
-
-                row.innerHTML = `
-                    <span class="text-xs font-bold text-indigo-700 bg-indigo-50 border border-indigo-200 px-2.5 py-1.5 rounded-md w-20 text-center flex-shrink-0">Jam ${p}</span>
-                    <select data-period="${p}" class="admin-sched-period-select flex-grow border border-gray-300 rounded-lg px-2.5 py-1.5 text-xs sm:text-sm bg-white outline-none focus:border-indigo-500">
+                const rowEl = document.createElement('div');
+                rowEl.className = 'flex items-center gap-2 bg-gray-50 border border-gray-200 rounded-lg p-2';
+                rowEl.innerHTML = `
+                    <span class="w-20 text-xs font-bold text-indigo-700 flex-shrink-0">Jam Ke-${p}</span>
+                    <select data-period="${p}" class="admin-sched-period-select flex-grow border border-gray-300 rounded-lg px-2.5 py-1.5 text-xs bg-white outline-none focus:border-indigo-500">
                         ${optionsHtml}
                     </select>
                 `;
-                container.appendChild(row);
+                container.appendChild(rowEl);
+                const sel = rowEl.querySelector('select');
+                if (sel) sel.value = String(currentCode);
             }
         };
 
         window.addPeriodSlotForSelectedDay = function() {
             const dayNum = parseInt(document.getElementById('admin-sched-day')?.value || '1', 10);
             if (!MASTER_SCHEDULE_2026[dayNum]) MASTER_SCHEDULE_2026[dayNum] = {};
-            const existing = Object.keys(MASTER_SCHEDULE_2026[dayNum]).map(Number);
-            const nextPeriod = existing.length > 0 ? Math.max(...existing) + 1 : 1;
-            MASTER_SCHEDULE_2026[dayNum][nextPeriod] = new Array(SCHEDULE_CLASSES.length).fill(0);
+            const keys = Object.keys(MASTER_SCHEDULE_2026[dayNum]).map(Number).filter(n => !isNaN(n));
+            const nextP = keys.length > 0 ? Math.max(...keys) + 1 : 1;
+            MASTER_SCHEDULE_2026[dayNum][nextP] = new Array(SCHEDULE_CLASSES.length).fill(0);
             renderAdminClassScheduleEditor();
         };
 
         window.removeLastPeriodSlotForSelectedDay = function() {
             const dayNum = parseInt(document.getElementById('admin-sched-day')?.value || '1', 10);
-            if (!MASTER_SCHEDULE_2026[dayNum]) return;
-            const existing = Object.keys(MASTER_SCHEDULE_2026[dayNum]).map(Number);
-            if (existing.length <= 1) {
-                showModal('Info', 'Minimal harus tersisa 1 jam pelajaran.');
+            const daySched = MASTER_SCHEDULE_2026[dayNum];
+            if (!daySched) return;
+            const keys = Object.keys(daySched).map(Number).filter(n => !isNaN(n)).sort((a, b) => a - b);
+            if (keys.length <= 1) {
+                showModal('Info', 'Minimal harus ada 1 jam pelajaran.');
                 return;
             }
-            const lastPeriod = Math.max(...existing);
-            delete MASTER_SCHEDULE_2026[dayNum][lastPeriod];
+            delete daySched[keys[keys.length - 1]];
             renderAdminClassScheduleEditor();
         };
 
@@ -4796,76 +4459,81 @@
             if (classIdx === -1) return;
 
             if (!MASTER_SCHEDULE_2026[dayNum]) MASTER_SCHEDULE_2026[dayNum] = {};
-            const selects = document.querySelectorAll('.admin-sched-period-select');
-            selects.forEach(sel => {
-                const p = parseInt(sel.getAttribute('data-period'), 10);
-                const kode = parseInt(sel.value, 10) || 0;
-                if (!MASTER_SCHEDULE_2026[dayNum][p]) {
+            document.querySelectorAll('.admin-sched-period-select').forEach(sel => {
+                const p = parseInt(sel.dataset.period, 10);
+                const code = parseInt(sel.value, 10) || 0;
+                if (!Array.isArray(MASTER_SCHEDULE_2026[dayNum][p])) {
                     MASTER_SCHEDULE_2026[dayNum][p] = new Array(SCHEDULE_CLASSES.length).fill(0);
                 }
                 while (MASTER_SCHEDULE_2026[dayNum][p].length < SCHEDULE_CLASSES.length) {
                     MASTER_SCHEDULE_2026[dayNum][p].push(0);
                 }
-                MASTER_SCHEDULE_2026[dayNum][p][classIdx] = kode;
+                MASTER_SCHEDULE_2026[dayNum][p][classIdx] = code;
             });
 
             await persistAdminScheduleChanges(
                 'Jadwal Kelas Disimpan',
-                `Jadwal hari ${DAY_NAMES[dayNum]} untuk Kelas ${kelas} berhasil disimpan & disinkronkan.`
+                `Jadwal hari ${DAY_NAMES[dayNum] || dayNum} untuk Kelas ${kelas} berhasil diperbarui.`
             );
         };
 
-        window.addAdminScheduleClass = async function() {
-            const input = document.getElementById('admin-sched-new-class');
-            const rawVal = normalizeClassToken(input?.value || '');
-            if (!rawVal) {
-                showModal('Peringatan', 'Masukkan nama kelas terlebih dahulu (contoh: 7K, 8J, 9J).');
-                return;
-            }
-            if (SCHEDULE_CLASSES.includes(rawVal)) {
-                showModal('Info', `Kelas ${rawVal} sudah terdaftar.`);
-                return;
-            }
+        function renderAdminScheduleClasses() {
+            const tagsBox = document.getElementById('admin-sched-class-tags');
+            updateScheduleSyncUI();
+            if (!tagsBox) return;
 
-            SCHEDULE_CLASSES.push(rawVal);
-            daftarKelas = [...SCHEDULE_CLASSES];
-            Object.values(MASTER_SCHEDULE_2026).forEach(dayObj => {
-                Object.values(dayObj || {}).forEach(rowArr => {
-                    if (Array.isArray(rowArr)) rowArr.push(0);
+            tagsBox.innerHTML = '';
+            SCHEDULE_CLASSES.forEach(cls => {
+                const escaped = cls.replace(/'/g, "\\'");
+                const tag = document.createElement('span');
+                tag.className = 'inline-flex items-center gap-1.5 bg-indigo-50 border border-indigo-200 text-indigo-800 px-2.5 py-1 rounded-lg text-xs font-bold';
+                tag.innerHTML = `
+                    <span>${cls}</span>
+                    <button type="button" onclick="removeAdminScheduleClass('${escaped}')" class="text-indigo-400 hover:text-red-600 font-extrabold leading-none" title="Hapus kelas">×</button>
+                `;
+                tagsBox.appendChild(tag);
+            });
+        }
+
+        window.addAdminScheduleClass = function() {
+            const input = document.getElementById('admin-sched-new-class');
+            const newCls = String(input?.value || '').trim().toUpperCase();
+            if (!newCls) {
+                showModal('Peringatan', 'Masukkan nama kelas baru terlebih dahulu (misal: 7K).');
+                return;
+            }
+            if (SCHEDULE_CLASSES.includes(newCls)) {
+                showModal('Info', `Kelas ${newCls} sudah ada dalam daftar.`);
+                return;
+            }
+            SCHEDULE_CLASSES.push(newCls);
+            if (!daftarKelas.includes(newCls)) daftarKelas.push(newCls);
+
+            Object.values(MASTER_SCHEDULE_2026).forEach(daySched => {
+                Object.values(daySched).forEach(arr => {
+                    if (Array.isArray(arr)) arr.push(0);
                 });
             });
 
             if (input) input.value = '';
-            updateSelectOptions();
             renderAdminScheduleManager();
-            await persistAdminScheduleChanges('Kelas Ditambahkan', `Kelas ${rawVal} berhasil ditambahkan ke jadwal aktif.`);
+            filterKelas();
         };
 
         window.removeAdminScheduleClass = function(cls) {
             const idx = SCHEDULE_CLASSES.indexOf(cls);
             if (idx === -1) return;
-            if (SCHEDULE_CLASSES.length <= 1) {
-                showModal('Info', 'Minimal harus ada 1 kelas aktif.');
-                return;
-            }
-            showConfirmModal(
-                `Hapus Kelas ${cls}?`,
-                `Slot jadwal untuk Kelas ${cls} di semua hari akan dihapus.`,
-                async () => {
-                    SCHEDULE_CLASSES.splice(idx, 1);
-                    daftarKelas = [...SCHEDULE_CLASSES];
-                    Object.values(MASTER_SCHEDULE_2026).forEach(dayObj => {
-                        Object.values(dayObj || {}).forEach(rowArr => {
-                            if (Array.isArray(rowArr) && idx < rowArr.length) {
-                                rowArr.splice(idx, 1);
-                            }
-                        });
-                    });
-                    updateSelectOptions();
-                    renderAdminScheduleManager();
-                    await persistAdminScheduleChanges('Kelas Dihapus', `Kelas ${cls} berhasil dihapus.`);
-                }
-            );
+            SCHEDULE_CLASSES.splice(idx, 1);
+            daftarKelas = daftarKelas.filter(k => k !== cls);
+
+            Object.values(MASTER_SCHEDULE_2026).forEach(daySched => {
+                Object.values(daySched).forEach(arr => {
+                    if (Array.isArray(arr) && idx < arr.length) arr.splice(idx, 1);
+                });
+            });
+
+            renderAdminScheduleManager();
+            filterKelas();
         };
 
         window.renderAdminTimeEditor = function() {
@@ -4873,25 +4541,21 @@
             const container = document.getElementById('admin-time-rows');
             if (!container) return;
 
-            const customDay = DYNAMIC_TIME_SCHEDULE[dayNum];
-            const activeMap = (customDay && Object.keys(customDay).length > 0)
-                ? customDay
+            const timeMap = (DYNAMIC_TIME_SCHEDULE[dayNum] && Object.keys(DYNAMIC_TIME_SCHEDULE[dayNum]).length > 0)
+                ? DYNAMIC_TIME_SCHEDULE[dayNum]
                 : getDefaultTimeMapForDay(dayNum);
 
-            const periods = Object.keys(activeMap).map(Number).sort((a, b) => a - b);
+            const periods = Object.keys(timeMap).map(Number).sort((a, b) => a - b);
             container.innerHTML = '';
 
             periods.forEach(p => {
-                const slot = activeMap[p];
                 const row = document.createElement('div');
-                row.className = 'admin-time-row flex items-center gap-2 bg-white border border-gray-200 rounded-lg px-2.5 py-1.5';
-                row.setAttribute('data-period', String(p));
+                row.className = 'flex items-center gap-2 bg-white border border-gray-200 rounded-lg px-2.5 py-1.5 text-xs';
                 row.innerHTML = `
-                    <span class="text-xs font-bold text-teal-700 w-16 flex-shrink-0">Jam ${p}</span>
-                    <input type="time" value="${formatMinutesToHHMM(slot.start)}" class="admin-time-start border border-gray-300 rounded px-2 py-1 text-xs font-mono flex-1 outline-none focus:border-teal-500">
-                    <span class="text-xs text-gray-400">-</span>
-                    <input type="time" value="${formatMinutesToHHMM(slot.end)}" class="admin-time-end border border-gray-300 rounded px-2 py-1 text-xs font-mono flex-1 outline-none focus:border-teal-500">
-                    <button type="button" onclick="removeAdminTimePeriodRow(${p})" class="text-red-500 hover:text-red-700 text-xs font-bold px-1.5" title="Hapus Jam">&times;</button>
+                    <span class="w-16 font-bold text-gray-700 flex-shrink-0">Jam ${p}</span>
+                    <input type="time" data-period="${p}" data-bound="start" value="${formatMinutesToHHMM(timeMap[p].start)}" class="admin-time-input border rounded px-2 py-1 text-xs font-mono">
+                    <span class="text-gray-400">s/d</span>
+                    <input type="time" data-period="${p}" data-bound="end" value="${formatMinutesToHHMM(timeMap[p].end)}" class="admin-time-input border rounded px-2 py-1 text-xs font-mono">
                 `;
                 container.appendChild(row);
             });
@@ -4902,76 +4566,66 @@
             if (!DYNAMIC_TIME_SCHEDULE[dayNum] || Object.keys(DYNAMIC_TIME_SCHEDULE[dayNum]).length === 0) {
                 DYNAMIC_TIME_SCHEDULE[dayNum] = { ...getDefaultTimeMapForDay(dayNum) };
             }
-            const periods = Object.keys(DYNAMIC_TIME_SCHEDULE[dayNum]).map(Number);
-            const lastP = periods.length > 0 ? Math.max(...periods) : 0;
+            const periods = Object.keys(DYNAMIC_TIME_SCHEDULE[dayNum]).map(Number).sort((a, b) => a - b);
+            const lastP = periods.length > 0 ? periods[periods.length - 1] : 0;
+            const lastEnd = lastP > 0 ? DYNAMIC_TIME_SCHEDULE[dayNum][lastP].end : 420;
             const dur = getLessonDurationMinutes();
-            const prevEnd = lastP > 0 ? DYNAMIC_TIME_SCHEDULE[dayNum][lastP].end : 7 * 60;
-            DYNAMIC_TIME_SCHEDULE[dayNum][lastP + 1] = { start: prevEnd, end: prevEnd + dur };
+            DYNAMIC_TIME_SCHEDULE[dayNum][lastP + 1] = { start: lastEnd, end: lastEnd + dur };
             renderAdminTimeEditor();
         };
 
-        window.removeAdminTimePeriodRow = function(jamKe) {
-            const dayNum = parseInt(document.getElementById('admin-time-day')?.value || '1', 10);
-            if (!DYNAMIC_TIME_SCHEDULE[dayNum] || Object.keys(DYNAMIC_TIME_SCHEDULE[dayNum]).length === 0) {
-                DYNAMIC_TIME_SCHEDULE[dayNum] = { ...getDefaultTimeMapForDay(dayNum) };
-            }
-            delete DYNAMIC_TIME_SCHEDULE[dayNum][jamKe];
-            renderAdminTimeEditor();
-        };
-
-        window.resetAdminTimeScheduleToDefault = async function() {
+        window.resetAdminTimeScheduleToDefault = function() {
             const dayNum = parseInt(document.getElementById('admin-time-day')?.value || '1', 10);
             delete DYNAMIC_TIME_SCHEDULE[dayNum];
             renderAdminTimeEditor();
             updateCurrentPeriodDisplay(new Date());
-            await persistAdminScheduleChanges('Waktu Direset', `Jam pelajaran hari ${DAY_NAMES[dayNum]} dikembalikan ke perhitungan otomatis.`);
         };
 
         window.saveAdminTimeSchedule = async function() {
             const dayNum = parseInt(document.getElementById('admin-time-day')?.value || '1', 10);
-            const rows = document.querySelectorAll('.admin-time-row');
-            const nextDayMap = {};
-
-            for (const row of rows) {
-                const p = parseInt(row.getAttribute('data-period'), 10);
-                const startStr = row.querySelector('.admin-time-start')?.value || '';
-                const endStr = row.querySelector('.admin-time-end')?.value || '';
-                const startMin = parseTimeToMinutes(startStr);
-                const endMin = parseTimeToMinutes(endStr);
-                if (startMin === null || endMin === null || endMin <= startMin) {
-                    showModal('Format Waktu Tidak Valid', `Jam ${p}: waktu selesai harus lebih besar dari waktu mulai.`);
-                    return;
+            const newMap = {};
+            document.querySelectorAll('.admin-time-input').forEach(inp => {
+                const p = parseInt(inp.dataset.period, 10);
+                const bound = inp.dataset.bound;
+                const mins = parseTimeToMinutes(inp.value);
+                if (!isNaN(p) && mins !== null) {
+                    if (!newMap[p]) newMap[p] = { start: 0, end: 0 };
+                    newMap[p][bound] = mins;
                 }
-                nextDayMap[p] = { start: startMin, end: endMin };
-            }
-
-            DYNAMIC_TIME_SCHEDULE[dayNum] = nextDayMap;
+            });
+            DYNAMIC_TIME_SCHEDULE[dayNum] = newMap;
             updateCurrentPeriodDisplay(new Date());
-            await persistAdminScheduleChanges('Waktu Jam Disimpan', `Pengaturan waktu jam pelajaran hari ${DAY_NAMES[dayNum]} berhasil disimpan.`);
+            await persistAdminScheduleChanges(
+                'Waktu Jam Disimpan',
+                `Pengaturan jam pelajaran hari ${DAY_NAMES[dayNum] || dayNum} berhasil disimpan.`
+            );
         };
 
         function renderAdminTeacherCodeList() {
             const container = document.getElementById('admin-kg-list');
             if (!container) return;
 
-            const entries = Object.entries(TEACHER_DIRECTORY).sort((a, b) => Number(a[0]) - Number(b[0]));
+            const sortedCodes = Object.keys(TEACHER_DIRECTORY).map(Number).sort((a, b) => a - b);
             container.innerHTML = '';
-            if (entries.length === 0) {
+
+            if (sortedCodes.length === 0) {
                 container.innerHTML = '<div class="p-4 text-center text-gray-400 italic">Belum ada kode guru.</div>';
                 return;
             }
 
-            entries.forEach(([kode, info]) => {
+            sortedCodes.forEach(kode => {
+                const info = TEACHER_DIRECTORY[kode];
                 const fullName = `${kode}. ${info.name}`;
                 const pin = getPinForTeacher(fullName);
+
                 const row = document.createElement('div');
-                row.className = 'flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 px-3 py-2 hover:bg-indigo-50/40';
+                row.className = 'flex flex-wrap items-center justify-between gap-2 px-3 py-2 hover:bg-gray-50';
                 row.innerHTML = `
                     <div class="min-w-0 flex-grow">
-                        <span class="font-bold text-indigo-700 mr-1.5">[${kode}]</span>
+                        <span class="font-bold text-indigo-700 mr-1.5">#${kode}</span>
                         <span class="font-semibold text-gray-800">${info.name}</span>
-                        <span class="text-gray-500 ml-1">${info.mapel ? `• ${info.mapel}` : ''}</span>
-                        <span class="ml-1.5 inline-block bg-purple-50 text-purple-700 border border-purple-200 px-1.5 py-0.5 rounded font-mono text-[10px]">PIN: ${pin}</span>
+                        <span class="text-gray-500 ml-1.5">• ${info.mapel || '-'}</span>
+                        <span class="ml-1.5 bg-purple-50 text-purple-700 border border-purple-200 px-1.5 py-0.5 rounded font-mono text-[10px]">PIN: ${pin}</span>
                     </div>
                     <div class="flex gap-1.5 flex-shrink-0">
                         <button type="button" onclick="editAdminTeacherCode(${kode})" class="text-blue-600 hover:text-blue-800 bg-blue-50 px-2 py-0.5 rounded font-semibold">Edit</button>
@@ -4985,15 +4639,11 @@
         window.editAdminTeacherCode = function(kode) {
             const info = TEACHER_DIRECTORY[kode];
             if (!info) return;
-            const kodeInput = document.getElementById('admin-kg-kode');
-            const namaInput = document.getElementById('admin-kg-nama');
-            const mapelInput = document.getElementById('admin-kg-mapel');
-            const pinInput = document.getElementById('admin-kg-pin');
-            if (kodeInput) kodeInput.value = kode;
-            if (namaInput) namaInput.value = info.name || '';
-            if (mapelInput) mapelInput.value = info.mapel || '';
-            if (pinInput) pinInput.value = getPinForTeacher(`${kode}. ${info.name}`);
-            if (namaInput) namaInput.focus();
+            const fullName = `${kode}. ${info.name}`;
+            document.getElementById('admin-kg-kode').value = kode;
+            document.getElementById('admin-kg-nama').value = info.name;
+            document.getElementById('admin-kg-mapel').value = info.mapel || '';
+            document.getElementById('admin-kg-pin').value = getPinForTeacher(fullName);
         };
 
         window.saveAdminTeacherCode = async function() {
@@ -5003,53 +4653,61 @@
             const pin = String(document.getElementById('admin-kg-pin')?.value || '').trim();
 
             if (isNaN(kode) || kode < 1 || !nama) {
-                showModal('Data Belum Lengkap', 'Masukkan Kode angka dan Nama Lengkap Guru terlebih dahulu.');
+                showModal('Data Belum Lengkap', 'Masukkan nomor Kode dan Nama Lengkap Guru.');
                 return;
             }
 
             TEACHER_DIRECTORY[kode] = { name: nama, mapel: mapel };
-            daftarGuru = mergeTeacherDirectoryWithStaff(daftarGuru);
-            daftarMapel = [...new Set(Object.values(TEACHER_DIRECTORY).map(t => t.mapel).filter(Boolean))];
-            if (pin && pin.length >= 4) {
-                TEACHER_PINS[`${kode}. ${nama}`] = pin;
-            }
+            const fullName = `${kode}. ${nama}`;
+            const existingIdx = daftarGuru.findIndex(g => resolveTeacherCode(g) === kode);
+            if (existingIdx !== -1) daftarGuru[existingIdx] = fullName;
+            else daftarGuru.push(fullName);
 
-            ['admin-kg-kode', 'admin-kg-nama', 'admin-kg-mapel', 'admin-kg-pin'].forEach(id => {
-                const el = document.getElementById(id);
-                if (el) el.value = '';
-            });
+            if (mapel && !daftarMapel.includes(mapel)) daftarMapel.push(mapel);
+            if (pin.length >= 4) TEACHER_PINS[fullName] = pin;
+            else if (!TEACHER_PINS[fullName]) TEACHER_PINS[fullName] = getDefaultPinForTeacher(fullName);
+
+            document.getElementById('admin-kg-kode').value = '';
+            document.getElementById('admin-kg-nama').value = '';
+            document.getElementById('admin-kg-mapel').value = '';
+            document.getElementById('admin-kg-pin').value = '';
 
             updateSelectOptions();
             renderAdminLists();
             renderAdminPinManager();
             renderAdminScheduleManager();
-            await persistAdminScheduleChanges('Kode Guru Disimpan', `Kode ${kode} (${nama}) berhasil disimpan & disinkronkan.`);
+
+            await persistAdminScheduleChanges('Kode Guru Disimpan', `Data guru #${kode} (${nama}) berhasil diperbarui.`);
         };
 
         window.deleteAdminTeacherCode = function(kode) {
             const info = TEACHER_DIRECTORY[kode];
             if (!info) return;
             showConfirmModal(
-                `Hapus Kode Guru ${kode}?`,
-                `Guru "${info.name}" akan dihapus dari direktori kode jadwal.`,
+                'Hapus Kode Guru?',
+                `Hapus #${kode} ${info.name} dari daftar kode guru?`,
                 async () => {
                     delete TEACHER_DIRECTORY[kode];
-                    daftarGuru = mergeTeacherDirectoryWithStaff(daftarGuru);
-                    updateSelectOptions();
-                    renderAdminLists();
-                    renderAdminPinManager();
                     renderAdminScheduleManager();
-                    await persistAdminScheduleChanges('Kode Guru Dihapus', `Kode ${kode} (${info.name}) telah dihapus.`);
+                    await persistAdminScheduleChanges('Kode Guru Dihapus', `Kode guru #${kode} telah dihapus.`);
                 }
             );
         };
 
         window.exportScheduleCSV = function() {
             try {
-                const payload = serializeCurrentSchedulePayload();
                 const lines = ['Hari,JamKe,Kelas,KodeGuru'];
-                payload.jadwal.forEach(j => {
-                    lines.push(`${j.hari},${j.jamKe},${j.kelas},${j.kodeGuru}`);
+                Object.keys(MASTER_SCHEDULE_2026).map(Number).sort((a, b) => a - b).forEach(dayNum => {
+                    const dayName = DAY_NAMES[dayNum] || String(dayNum);
+                    const periods = MASTER_SCHEDULE_2026[dayNum] || {};
+                    Object.keys(periods).map(Number).sort((a, b) => a - b).forEach(p => {
+                        const row = periods[p] || [];
+                        row.forEach((kode, idx) => {
+                            if (kode && SCHEDULE_CLASSES[idx]) {
+                                lines.push(`${dayName},${p},${SCHEDULE_CLASSES[idx]},${kode}`);
+                            }
+                        });
+                    });
                 });
                 const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
                 const url = URL.createObjectURL(blob);
@@ -5061,82 +4719,71 @@
                 document.body.removeChild(link);
                 URL.revokeObjectURL(url);
             } catch (err) {
-                console.error('Gagal export CSV jadwal:', err);
+                console.error('Export CSV jadwal gagal:', err);
                 showModal('Gagal', 'Tidak dapat mengunduh file CSV jadwal.');
             }
         };
 
-        window.importScheduleCSV = function(event) {
+        window.importScheduleCSV = async function(event) {
             const file = event?.target?.files?.[0];
             if (!file) return;
 
-            const reader = new FileReader();
-            reader.onload = async (e) => {
-                try {
-                    const text = String(e.target.result || '');
-                    const lines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
-                    const jadwal = [];
-
-                    for (let i = 0; i < lines.length; i++) {
-                        const cols = lines[i].split(/[;,]/).map(c => c.replace(/^"|"$/g, '').trim());
-                        if (cols.length < 4) continue;
-                        const dayNum = normalizeDayNumber(cols[0]);
-                        const jamKe = parseInt(cols[1], 10);
-                        const kelas = normalizeClassToken(cols[2]);
-                        const kodeGuru = parseInt(cols[3], 10);
-                        if (dayNum && !isNaN(jamKe) && jamKe >= 1 && kelas && !isNaN(kodeGuru) && kodeGuru >= 1) {
-                            jadwal.push({ hari: DAY_NAMES[dayNum], jamKe, kelas, kodeGuru });
-                        }
-                    }
-
-                    if (jadwal.length === 0) {
-                        showModal('CSV Kosong / Format Salah', 'Pastikan format kolom adalah: Hari,JamKe,Kelas,KodeGuru (contoh: Senin,1,7A,46).');
-                        return;
-                    }
-
-                    applySchedulePayload({ jadwal }, 'Import CSV');
-                    await persistAdminScheduleChanges(
-                        'Import CSV Berhasil',
-                        `Berhasil mengimpor ${jadwal.length} slot jadwal untuk ${SCHEDULE_CLASSES.length} kelas.`
-                    );
-                } catch (err) {
-                    console.error('Import CSV error:', err);
-                    showModal('Gagal Import CSV', 'Terjadi kesalahan saat membaca file CSV.');
-                } finally {
-                    if (event?.target) event.target.value = '';
+            showProcessLoader();
+            try {
+                const sheets = await readWorkbookSheets(file);
+                const parsed = parseSheetsForSmartUpload(sheets);
+                if (parsed.entries.length === 0) {
+                    hideProcessLoader();
+                    showModal('CSV Tidak Valid', 'Pastikan file CSV memiliki kolom: Hari,JamKe,Kelas,KodeGuru.');
+                    return;
                 }
-            };
-            reader.readAsText(file);
+                pendingSmartUpload = parsed;
+                hideProcessLoader();
+                await applySmartUploadedSchedule();
+            } catch (err) {
+                hideProcessLoader();
+                showModal('Gagal Import CSV', typeof err === 'string' ? err : 'Terjadi kesalahan saat membaca file CSV.');
+            } finally {
+                if (event?.target) event.target.value = '';
+            }
         };
 
         window.persistAdminScheduleChanges = async function(successTitle = 'Tersimpan', successMsg = 'Pengaturan jadwal berhasil disimpan.') {
             showProcessLoader();
-            const payload = serializeCurrentSchedulePayload();
+            const scheduleBundle = {
+                teacherDirectory: TEACHER_DIRECTORY,
+                scheduleClasses: SCHEDULE_CLASSES,
+                masterSchedule: MASTER_SCHEDULE_2026,
+                dynamicTimeSchedule: DYNAMIC_TIME_SCHEDULE,
+                daftarGuru: [...daftarGuru],
+                durasiJam: getLessonDurationMinutes(),
+                teacherPins: { ...TEACHER_PINS },
+                adminPin: ADMIN_PIN,
+                source: scheduleDataSource,
+                updatedAt: new Date().toISOString()
+            };
 
             try {
-                localStorage.setItem('cachedSpreadsheetSchedule', JSON.stringify(payload));
+                localStorage.setItem('cachedSpreadsheetSchedule', JSON.stringify(scheduleBundle));
             } catch (e) {
-                console.warn('Gagal menyimpan cache jadwal:', e);
+                console.warn('Gagal menyimpan cache jadwal lokal:', e);
             }
-
-            await saveMasterDataToServer();
 
             if (currentUser && db) {
                 try {
-                    await setDoc(doc(db, SCHEDULE_PATH, 'active'), {
-                        ...payload,
-                        updatedAt: new Date().toISOString()
-                    }, { merge: true });
+                    await setDoc(doc(db, SCHEDULE_PATH, 'active'), scheduleBundle, { merge: true });
                 } catch (err) {
                     console.warn('Gagal menyimpan jadwal ke Firebase:', err);
                 }
             }
 
+            await saveMasterDataToServer();
+
             if (SPREADSHEET_WEBAPP_URL) {
                 try {
                     const formData = new URLSearchParams({
                         action: 'saveScheduleData',
-                        payload: JSON.stringify(payload)
+                        payload: JSON.stringify(scheduleBundle)
                     });
                     await fetch(SPREADSHEET_WEBAPP_URL, {
                         method: 'POST',
@@ -5148,76 +4795,178 @@
                 }
             }
 
-            updateScheduleSyncUI();
             hideProcessLoader();
-            if (successTitle && successMsg) {
-                showModal(successTitle, successMsg);
-            }
+            showModal(successTitle, successMsg);
         };
 
-        // =========================================================================
-        // INISIALISASI APLIKASI & FIREBASE (AMAN UNTUK PREVIEW MAUPUN PRODUKSI)
-        // =========================================================================
-        function restoreLocalState() {
+        // === Ambil Data Jadwal & Pengaturan dari Spreadsheet ===
+        async function fetchScheduleFromSpreadsheet() {
+            if (!SPREADSHEET_WEBAPP_URL) return;
+            try {
+                const res = await fetch(`${SPREADSHEET_WEBAPP_URL}?action=getScheduleData&_t=${Date.now()}`);
+                if (!res.ok) return;
+                const data = await res.json();
+                if (!data || typeof data !== 'object') return;
+
+                let changed = false;
+
+                if (Array.isArray(data.kodeGuru) && data.kodeGuru.length > 0) {
+                    const dir = {};
+                    data.kodeGuru.forEach(item => {
+                        const k = parseInt(item.kode, 10);
+                        if (!isNaN(k) && item.nama) {
+                            dir[k] = { name: String(item.nama).trim(), mapel: String(item.mapel || '').trim() };
+                            if (item.pin && String(item.pin).trim().length >= 4) {
+                                TEACHER_PINS[`${k}. ${dir[k].name}`] = String(item.pin).trim();
+                            }
+                        }
+                    });
+                    if (Object.keys(dir).length > 0) {
+                        TEACHER_DIRECTORY = dir;
+                        changed = true;
+                    }
+                }
+
+                if (Array.isArray(data.daftarGuru) && data.daftarGuru.length > 0) {
+                    daftarGuru = data.daftarGuru.map(x => String(x).trim()).filter(Boolean);
+                    changed = true;
+                }
+
+                if (data.teacherPins && typeof data.teacherPins === 'object') {
+                    Object.assign(TEACHER_PINS, data.teacherPins);
+                    changed = true;
+                }
+
+                if (data.adminPin && String(data.adminPin).trim().length >= 4) {
+                    ADMIN_PIN = String(data.adminPin).trim();
+                    changed = true;
+                }
+
+                if (data.durasiJam && !isNaN(parseInt(data.durasiJam, 10))) {
+                    localStorage.setItem('lessonDurationMinutes', parseInt(data.durasiJam, 10));
+                    changed = true;
+                }
+
+                if (Array.isArray(data.jadwal) && data.jadwal.length > 0) {
+                    const clsSet = new Set();
+                    const entries = [];
+                    data.jadwal.forEach(item => {
+                        const dNum = normalizeDayNumber(item.hari);
+                        const pNum = parseInt(item.jamKe, 10);
+                        const cls = String(item.kelas || '').trim().toUpperCase();
+                        const kode = parseInt(item.kodeGuru, 10);
+                        if (dNum && !isNaN(pNum) && cls && !isNaN(kode)) {
+                            clsSet.add(cls);
+                            entries.push({ day: dNum, period: pNum, kelas: cls, kode });
+                        }
+                    });
+                    if (entries.length > 0) {
+                        SCHEDULE_CLASSES = Array.from(clsSet).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+                        daftarKelas = [...SCHEDULE_CLASSES];
+                        const newMaster = {};
+                        entries.forEach(({ day, period, kelas, kode }) => {
+                            if (!newMaster[day]) newMaster[day] = {};
+                            if (!newMaster[day][period]) newMaster[day][period] = new Array(SCHEDULE_CLASSES.length).fill(0);
+                            const cIdx = SCHEDULE_CLASSES.indexOf(kelas);
+                            if (cIdx !== -1) newMaster[day][period][cIdx] = kode;
+                        });
+                        MASTER_SCHEDULE_2026 = newMaster;
+                        scheduleDataSource = 'Google Spreadsheet';
+                        changed = true;
+                    }
+                }
+
+                if (Array.isArray(data.jamPelajaran) && data.jamPelajaran.length > 0) {
+                    const newTime = {};
+                    data.jamPelajaran.forEach(item => {
+                        const dNum = normalizeDayNumber(item.hari);
+                        const pNum = parseInt(item.jamKe, 10);
+                        const sMin = parseTimeToMinutes(item.mulai);
+                        const eMin = parseTimeToMinutes(item.selesai);
+                        if (dNum && !isNaN(pNum) && sMin !== null && eMin !== null && eMin > sMin) {
+                            if (!newTime[dNum]) newTime[dNum] = {};
+                            newTime[dNum][pNum] = { start: sMin, end: eMin };
+                        }
+                    });
+                    if (Object.keys(newTime).length > 0) {
+                        DYNAMIC_TIME_SCHEDULE = newTime;
+                        changed = true;
+                    }
+                }
+
+                if (changed) {
+                    ensureAllTeacherPinsPopulated();
+                    updateSelectOptions();
+                    updateDurationUI();
+                    renderAdminLists();
+                    renderAdminPinManager();
+                    renderAdminScheduleManager();
+                }
+            } catch (err) {
+                console.warn('Gagal menyinkronkan jadwal dari Spreadsheet:', err);
+            }
+        }
+
+        // === Muat Cache Lokal & Inisialisasi Firebase ===
+        function loadLocalCaches() {
             try {
                 const cachedMaster = JSON.parse(localStorage.getItem('cachedMasterData') || 'null');
-                if (cachedMaster) {
+                if (cachedMaster && typeof cachedMaster === 'object') {
                     if (Array.isArray(cachedMaster.guru) && cachedMaster.guru.length > 0) daftarGuru = cachedMaster.guru;
                     if (Array.isArray(cachedMaster.mapel) && cachedMaster.mapel.length > 0) daftarMapel = cachedMaster.mapel;
                     if (Array.isArray(cachedMaster.kelas) && cachedMaster.kelas.length > 0) daftarKelas = cachedMaster.kelas;
                     if (Array.isArray(cachedMaster.jamke) && cachedMaster.jamke.length > 0) daftarJamKe = cachedMaster.jamke;
-                    if (cachedMaster.adminPin && String(cachedMaster.adminPin).trim().length >= 4) ADMIN_PIN = String(cachedMaster.adminPin).trim();
                     if (cachedMaster.teacherPins && typeof cachedMaster.teacherPins === 'object') {
                         TEACHER_PINS = { ...TEACHER_PINS, ...cachedMaster.teacherPins };
                     }
+                    if (cachedMaster.adminPin) ADMIN_PIN = String(cachedMaster.adminPin).trim();
                 }
-            } catch (e) {
-                console.warn('Gagal memuat cachedMasterData:', e);
-            }
 
-            try {
                 const cachedPins = JSON.parse(localStorage.getItem('cachedLoginPins') || 'null');
-                if (cachedPins) {
-                    if (cachedPins.adminPin && String(cachedPins.adminPin).trim().length >= 4) {
-                        ADMIN_PIN = String(cachedPins.adminPin).trim();
-                    }
+                if (cachedPins && typeof cachedPins === 'object') {
+                    if (cachedPins.adminPin) ADMIN_PIN = String(cachedPins.adminPin).trim();
                     if (cachedPins.teacherPins && typeof cachedPins.teacherPins === 'object') {
                         TEACHER_PINS = { ...TEACHER_PINS, ...cachedPins.teacherPins };
                     }
                 }
-            } catch (e) {
-                console.warn('Gagal memuat cachedLoginPins:', e);
-            }
 
-            try {
-                const cachedSchedule = JSON.parse(localStorage.getItem('cachedSpreadsheetSchedule') || 'null');
-                if (cachedSchedule) {
-                    applySchedulePayload(cachedSchedule, 'Cache Lokal');
-                }
-            } catch (e) {
-                console.warn('Gagal memuat cachedSpreadsheetSchedule:', e);
-            }
-
-            loadSavedLogo();
-
-            try {
-                const savedSessionRaw = localStorage.getItem('loggedInUserSession') || sessionStorage.getItem('loggedInUserSession');
-                if (savedSessionRaw) {
-                    const parsed = JSON.parse(savedSessionRaw);
-                    if (parsed && (parsed.role === 'teacher' || parsed.role === 'admin') && parsed.name) {
-                        currentSession = parsed;
+                const cachedSched = JSON.parse(localStorage.getItem('cachedSpreadsheetSchedule') || 'null');
+                if (cachedSched && typeof cachedSched === 'object') {
+                    if (cachedSched.teacherDirectory && Object.keys(cachedSched.teacherDirectory).length > 0) {
+                        TEACHER_DIRECTORY = cachedSched.teacherDirectory;
                     }
+                    if (Array.isArray(cachedSched.scheduleClasses) && cachedSched.scheduleClasses.length > 0) {
+                        SCHEDULE_CLASSES = cachedSched.scheduleClasses;
+                        daftarKelas = [...SCHEDULE_CLASSES];
+                    }
+                    if (cachedSched.masterSchedule && Object.keys(cachedSched.masterSchedule).length > 0) {
+                        MASTER_SCHEDULE_2026 = cachedSched.masterSchedule;
+                    }
+                    if (cachedSched.dynamicTimeSchedule && typeof cachedSched.dynamicTimeSchedule === 'object') {
+                        DYNAMIC_TIME_SCHEDULE = cachedSched.dynamicTimeSchedule;
+                    }
+                    if (cachedSched.source) scheduleDataSource = cachedSched.source;
+                }
+
+                const savedSession = JSON.parse(
+                    localStorage.getItem('loggedInUserSession') ||
+                    sessionStorage.getItem('loggedInUserSession') ||
+                    'null'
+                );
+                if (savedSession && savedSession.role && savedSession.name) {
+                    currentSession = savedSession;
                 }
             } catch (e) {
-                console.warn('Gagal memuat sesi login tersimpan:', e);
+                console.warn('Gagal memuat cache lokal:', e);
             }
+            ensureAllTeacherPinsPopulated();
         }
 
-        async function initFirebaseIfAvailable() {
-            const statusEl = document.getElementById('auth-status');
+        async function initFirebaseSafely() {
+            const authStatus = document.getElementById('auth-status');
             try {
                 if (typeof __firebase_config === 'undefined' || !__firebase_config) {
-                    if (statusEl) statusEl.classList.add('hidden');
+                    if (authStatus) authStatus.classList.add('hidden');
                     return;
                 }
                 const firebaseConfig = typeof __firebase_config === 'string'
@@ -5237,70 +4986,47 @@
                     currentUser = cred.user;
                 }
 
-                if (statusEl) {
-                    statusEl.innerText = 'Terhubung';
-                    statusEl.classList.remove('hidden');
-                    setTimeout(() => statusEl.classList.add('hidden'), 2500);
+                if (authStatus) {
+                    authStatus.innerText = 'Terhubung';
+                    authStatus.classList.add('hidden');
                 }
 
-                // Dengarkan perubahan data kehadiran real-time
                 onSnapshot(collection(db, COLLECTION_PATH), (snapshot) => {
-                    const records = [];
                     snapshot.forEach(docSnap => {
-                        records.push({ id: docSnap.id, ...docSnap.data() });
+                        const d = docSnap.data();
+                        if (!d || !d.date || !d.name) return;
+                        const existing = allAttendanceData.find(item =>
+                            item.date === d.date &&
+                            String(item.name).trim().toLowerCase() === String(d.name).trim().toLowerCase()
+                        );
+                        if (existing) {
+                            Object.assign(existing, d);
+                        } else {
+                            allAttendanceData.push(d);
+                        }
                     });
-                    if (records.length > 0) {
-                        allAttendanceData = records;
-                        updateHarianHadirButtonState();
-                    }
-                }, (err) => console.warn('Snapshot attendance error:', err));
-
-                // Dengarkan perubahan data master
-                onSnapshot(doc(db, MASTER_PATH, 'lists'), (docSnap) => {
-                    if (!docSnap.exists()) return;
-                    const data = docSnap.data();
-                    if (Array.isArray(data.guru) && data.guru.length > 0) daftarGuru = data.guru;
-                    if (Array.isArray(data.mapel) && data.mapel.length > 0) daftarMapel = data.mapel;
-                    if (Array.isArray(data.kelas) && data.kelas.length > 0) daftarKelas = data.kelas;
-                    if (Array.isArray(data.jamke) && data.jamke.length > 0) daftarJamKe = data.jamke;
-                    if (data.adminPin && String(data.adminPin).trim().length >= 4) ADMIN_PIN = String(data.adminPin).trim();
-                    if (data.teacherPins && typeof data.teacherPins === 'object') {
-                        TEACHER_PINS = { ...TEACHER_PINS, ...data.teacherPins };
-                    }
-                    if (data.durasiJam) {
-                        localStorage.setItem('lessonDurationMinutes', data.durasiJam);
-                    }
-                    updateDurationUI();
-                    updateSelectOptions();
-                    renderAdminLists();
-                    renderAdminPinManager();
-                }, (err) => console.warn('Snapshot master error:', err));
-
-                // Dengarkan perubahan jadwal aktif
-                onSnapshot(doc(db, SCHEDULE_PATH, 'active'), (docSnap) => {
-                    if (docSnap.exists()) {
-                        applySchedulePayload(docSnap.data(), 'Cloud Sinkron');
-                    }
-                }, (err) => console.warn('Snapshot schedule error:', err));
+                    updateHarianHadirButtonState();
+                    updateKetuntasanLeaveModeUI();
+                }, (err) => console.warn('Firestore attendance listener warning:', err));
             } catch (err) {
-                console.warn('Firebase berjalan dalam mode lokal/Spreadsheet:', err);
-                if (statusEl) statusEl.classList.add('hidden');
+                console.warn('Mode lokal/Spreadsheet aktif (Firebase dilewati):', err);
             }
         }
 
-        function initApp() {
-            restoreLocalState();
-            ensureAllTeacherPinsPopulated();
-            updateDurationUI();
+        // === Boot Aplikasi ===
+        async function initApp() {
+            loadLocalCaches();
+            loadSavedLogo();
             updateSelectOptions();
+            updateDurationUI();
             updateDigitalClock();
             setInterval(updateDigitalClock, 1000);
-            updateScheduleSyncUI();
+
             applySessionUI();
 
-            // Sinkronisasi latar belakang ke Firebase & Spreadsheet tanpa memblokir tampilan awal
-            initFirebaseIfAvailable();
-            syncScheduleFromSpreadsheet(true);
+            // Sinkronisasi latar belakang dengan Firebase & Google Spreadsheet
+            initFirebaseSafely();
+            fetchScheduleFromSpreadsheet();
             fetchAttendanceDataFromSpreadsheet();
         }
 
