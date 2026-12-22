@@ -17,7 +17,7 @@
     };
 
     // URL endpoint Google Apps Script (backend spreadsheet)
-    const GOOGLE_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbwa55c3Fn2-nzsDiBQJXwESx_fXQRjcCpuVxliI0NbepRX_jM-o6zH6rkgHi1iftzgE/exec';
+    const GOOGLE_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbx7IjJZdiHITMGhSMSWWneT1E9qIWUOBwkuJv4krc4_IPk-pQYA1hgFXyNfMu9oKjr6Bw/exec';
     // URL halaman awal tujuan setelah konfirmasi pendaftaran berhasil
     const TARGET_APP_URL = 'https://7kaih-amalan.vercel.app/';
 
@@ -121,14 +121,6 @@
             let num = str.replace(/[^0-9]/g, '');
             if (num === '') return str;
             return "Rp. " + parseInt(num).toLocaleString('id-ID');
-        }
-
-        // Menyusun URL halaman tujuan dengan membawa nama sekolah memakai %20 agar aman di semua parser URL
-        function buildTargetAppUrl(schoolName) {
-            const cleanSchool = (schoolName || '').toString().trim();
-            if (!cleanSchool) return TARGET_APP_URL;
-            const separator = TARGET_APP_URL.includes('?') ? '&' : '?';
-            return `${TARGET_APP_URL}${separator}sekolah=${encodeURIComponent(cleanSchool)}`;
         }
 
         // --- STATE ---
@@ -342,9 +334,7 @@
                 if (data.status === 'success' && sorted.length > 0) {
                     body.innerHTML = sorted.map((t) => {
                         const statusClean = (t.status || 'Menunggu').trim();
-                        // Tetap menampilkan kota lama secara aman jika sudah tercatat sebelumnya pada spreadsheet
-                        const citySafe = (t.city || '').toString().replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-                        return `<tr class="border-b border-slate-700/50 hover:bg-slate-700/30 transition-all text-center"><td class="p-4 text-[10px] font-bold text-slate-400 text-center">${new Date(t.date).toLocaleDateString('id-ID')}</td><td class="p-4 font-black text-white uppercase tracking-tight text-sm text-left"><div>${t.school}</div>${citySafe ? `<div class="text-[10px] font-bold text-slate-400 mt-0.5 normal-case">📍 ${citySafe}</div>` : ''}</td><td class="p-4 text-xs font-bold text-emerald-400 text-left">${t.email}</td><td class="p-4 text-center">${t.proof ? `<img src="${t.proof}" onclick="viewProof('${t.proof}', '${t.school}')" class="w-16 h-10 object-cover rounded-lg border-2 border-slate-600 cursor-pointer hover:border-emerald-500 transition-all mx-auto">` : `-`}</td><td class="p-4 text-center"><button onclick="toggleTeacherStatus('${t.email}', '${statusClean}')" class="text-[10px] px-4 py-2 rounded-full font-black uppercase shadow-sm border transition-all ${statusClean === 'Aktif' ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/50 hover:bg-emerald-500/40' : 'bg-amber-500/20 text-amber-400 border-amber-500/50 hover:bg-amber-500/40'}">${statusClean}</button></td></tr>`;
+                        return `<tr class="border-b border-slate-700/50 hover:bg-slate-700/30 transition-all text-center"><td class="p-4 text-[10px] font-bold text-slate-400 text-center">${new Date(t.date).toLocaleDateString('id-ID')}</td><td class="p-4 font-black text-white uppercase tracking-tight text-sm text-left">${t.school}</td><td class="p-4 text-xs font-bold text-emerald-400 text-left">${t.email}</td><td class="p-4 text-center">${t.proof ? `<img src="${t.proof}" onclick="viewProof('${t.proof}', '${t.school}')" class="w-16 h-10 object-cover rounded-lg border-2 border-slate-600 cursor-pointer hover:border-emerald-500 transition-all mx-auto">` : `-`}</td><td class="p-4 text-center"><button onclick="toggleTeacherStatus('${t.email}', '${statusClean}')" class="text-[10px] px-4 py-2 rounded-full font-black uppercase shadow-sm border transition-all ${statusClean === 'Aktif' ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/50 hover:bg-emerald-500/40' : 'bg-amber-500/20 text-amber-400 border-amber-500/50 hover:bg-amber-500/40'}">${statusClean}</button></td></tr>`;
                     }).join('');
                 } else {
                     body.innerHTML = `<tr><td colspan="5" class="p-10 text-center italic text-slate-500">Belum ada pesanan / sekolah terdaftar.</td></tr>`;
@@ -437,39 +427,9 @@
                         <!-- Langkah 1: Form Pendaftaran Sekolah -->
                         <div id="step-1">
                             <h1 class="text-4xl font-black text-center mb-8 tracking-tight leading-none uppercase text-slate-800">Daftar Sekolah</h1>
-                            <form id="regForm" class="space-y-5 text-left">
-                                <!-- Input Gmail Guru dengan label kontras tinggi dan ikon yang jelas -->
-                                <div class="group">
-                                    <label for="regEmail" class="flex items-center gap-2.5 text-xs sm:text-sm font-extrabold text-emerald-900 group-focus-within:text-emerald-700 uppercase tracking-wider px-1 mb-2 text-left transition-colors">
-                                        <span class="w-7 h-7 rounded-xl bg-gradient-to-br from-emerald-500 to-teal-600 text-white flex items-center justify-center shrink-0 shadow-sm">
-                                            <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                                                <rect x="2" y="4" width="20" height="16" rx="3"></rect>
-                                                <path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"></path>
-                                            </svg>
-                                        </span>
-                                        <span>Gmail Guru</span>
-                                        <span class="text-rose-500 font-black" title="Wajib diisi">*</span>
-                                    </label>
-                                    <input type="email" id="regEmail" autocomplete="email" placeholder="Contoh: nama.guru@gmail.com" class="w-full px-4 py-4 bg-white border-2 border-emerald-200 hover:border-emerald-300 rounded-2xl shadow-sm outline-none text-base font-bold text-slate-900 placeholder:text-slate-400 placeholder:font-normal focus:border-emerald-500 focus:ring-4 focus:ring-emerald-500/20 transition-all duration-200" required>
-                                </div>
-                                <!-- Input Nama Sekolah dengan label kontras tinggi dan ikon yang jelas -->
-                                <div class="group">
-                                    <label for="regSchool" class="flex items-center gap-2.5 text-xs sm:text-sm font-extrabold text-emerald-900 group-focus-within:text-emerald-700 uppercase tracking-wider px-1 mb-2 text-left transition-colors">
-                                        <span class="w-7 h-7 rounded-xl bg-gradient-to-br from-emerald-500 to-teal-600 text-white flex items-center justify-center shrink-0 shadow-sm">
-                                            <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                                                <path d="M14 22v-4a2 2 0 1 0-4 0v4"></path>
-                                                <path d="m18 10 4 2v8a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-8l4-2"></path>
-                                                <path d="M18 5v17"></path>
-                                                <path d="m4 6 8-4 8 4"></path>
-                                                <path d="M6 5v17"></path>
-                                                <circle cx="12" cy="9" r="2"></circle>
-                                            </svg>
-                                        </span>
-                                        <span>Nama Sekolah</span>
-                                        <span class="text-rose-500 font-black" title="Wajib diisi">*</span>
-                                    </label>
-                                    <input type="text" id="regSchool" autocomplete="organization" placeholder="SDN/ SMPN/ SMAN" class="w-full px-4 py-4 bg-white border-2 border-emerald-200 hover:border-emerald-300 rounded-2xl shadow-sm outline-none text-base font-bold text-slate-900 placeholder:text-slate-400 placeholder:font-normal focus:border-emerald-500 focus:ring-4 focus:ring-emerald-500/20 transition-all duration-200" required>
-                                </div>
+                            <form id="regForm" class="space-y-4 text-left">
+                                <div><label class="block text-[10px] font-bold text-slate-400 uppercase px-2 mb-1 tracking-widest text-left">Gmail Guru</label><input type="email" id="regEmail" placeholder="Gmail Guru" class="w-full p-4 bg-slate-50 border-2 border-transparent rounded-2xl outline-none font-bold focus:border-emerald-500 transition-all text-slate-800" required></div>
+                                <div><label class="block text-[10px] font-bold text-slate-400 uppercase px-2 mb-1 tracking-widest text-left">Nama Sekolah</label><input type="text" id="regSchool" placeholder="Nama Sekolah" class="w-full p-4 bg-slate-50 border-2 border-transparent rounded-2xl outline-none font-bold focus:border-emerald-500 transition-all text-slate-800" required></div>
                                 <button type="submit" id="btnNextStep" class="w-full bg-emerald-600 text-white p-5 rounded-2xl font-black shadow-xl hover:scale-[1.02] transition-all uppercase tracking-widest">Lanjut ke Pembayaran</button>
                             </form>
                             <div class="text-center w-full mt-6">
@@ -622,21 +582,19 @@
                 reader.onload = async (event) => {
                     const base64Img = event.target.result;
                     try {
-                        const emailVal = document.getElementById('regEmail') ? document.getElementById('regEmail').value.trim() : '';
-                        const schoolVal = document.getElementById('regSchool') ? document.getElementById('regSchool').value.trim() : '';
                         const res = await fetch(GOOGLE_SCRIPT_URL, {
                             method: 'POST',
                             body: JSON.stringify({
                                 action: 'registerTeacher',
-                                email: emailVal,
-                                nama_sekolah: schoolVal,
+                                email: document.getElementById('regEmail').value,
+                                nama_sekolah: document.getElementById('regSchool').value,
                                 proof: base64Img
                             })
                         });
                         const data = await res.json();
                         if (data.status === 'success' || data.ss_id) {
-                            // Link utama diarahkan ke halaman awal 7KAIH Amalan beserta nama sekolah
-                            const targetUrl = buildTargetAppUrl(schoolVal);
+                            // Link utama diarahkan ke halaman awal 7KAIH Amalan
+                            const targetUrl = TARGET_APP_URL;
                             // Link ID sekolah sistem lama tetap disimpan sebagai cadangan aman
                             const legacyLink = window.location.href.split('?')[0] + '?id=' + (data.ss_id || 'ID_PENDING');
                             const shareEl = document.getElementById('shareLink');
@@ -646,8 +604,8 @@
                             // Simpan cadangan data & link ID sekolah ke localStorage agar sistem lama tetap aman
                             try {
                                 localStorage.setItem('last_registered_school', JSON.stringify({
-                                    school: schoolVal,
-                                    email: emailVal,
+                                    school: document.getElementById('regSchool') ? document.getElementById('regSchool').value : '',
+                                    email: document.getElementById('regEmail') ? document.getElementById('regEmail').value : '',
                                     ss_id: data.ss_id || 'ID_PENDING',
                                     legacy_link: legacyLink,
                                     target_url: targetUrl,
@@ -1190,7 +1148,7 @@
                 const count = allData.filter(r => r.nama === s.nama && r.kelas === s.kelas).length;
                 html += `<tr><td>${idx + 1}</td><td>${s.nama.toUpperCase()}</td><td>${s.kelas}</td><td>${count}</td><td>AKTIF</td></tr>`;
             });
-            html += `</tbody></table><div style="margin-top:50px;text-align:right">Sumedang, ${new Date().toLocaleDateString('id-ID')}<br><br><br><br>( ............................... )</div><script>window.print();<\/script></body></html>`;
+            html += `</tbody></table><div style="margin-top:50px;text-align:right">Dicetak pada: ${new Date().toLocaleDateString('id-ID')}<br><br><br><br>( ............................... )</div><script>window.print();<\/script></body></html>`;
             printWindow.document.write(html);
             printWindow.document.close();
         }
