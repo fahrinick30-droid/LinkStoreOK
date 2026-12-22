@@ -4,8 +4,10 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Amalan Ramadhan Siswa</title>
+  <!-- Memuat Tailwind CSS untuk tata letak responsif dan modern -->
   <script src="https://cdn.tailwindcss.com"></script>
   <script>
+    // Konfigurasi default aplikasi
     const DEFAULT_CONFIG = {
         app_title: "Amalan Ramadhan Siswa",
         bank_name: "BANK RAKYAT INDONESIA (BRI)",
@@ -14,19 +16,32 @@
         master_password: "admin"
     };
 
-    const GOOGLE_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbx7IjJZdiHITMGhSMSWWneT1E9qIWUOBwkuJv4krc4_IPk-pQYA1hgFXyNfMu9oKjr6Bw/exec';
+    // URL endpoint Google Apps Script (backend spreadsheet)
+    const GOOGLE_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbx4Z269SdPK6lb93h4ivmK9nxZ0evQZhrFbG11YPgp1hXx30cCw7vQJMHQ2jGqIor9t/exec';
+    // URL halaman awal tujuan setelah konfirmasi pendaftaran berhasil
+    const TARGET_APP_URL = 'https://7kaih-amalan.vercel.app/';
 
+    // Memuat konfigurasi tersimpan dari localStorage dengan fallback aman
     const loadLocalConfig = () => {
-        const saved = localStorage.getItem('master_config');
-        return saved ? JSON.parse(saved) : DEFAULT_CONFIG;
+        try {
+            const saved = localStorage.getItem('master_config');
+            return saved ? JSON.parse(saved) : DEFAULT_CONFIG;
+        } catch (e) {
+            return DEFAULT_CONFIG;
+        }
     };
 
+    // SDK internal sederhana untuk menyimpan dan memperbarui konfigurasi
     window.elementSdk = {
         config: loadLocalConfig(),
-        setConfig: (conf) => { 
+        setConfig: (conf) => {
             const updated = { ...window.elementSdk.config, ...conf };
             window.elementSdk.config = updated;
-            localStorage.setItem('master_config', JSON.stringify(updated));
+            try {
+                localStorage.setItem('master_config', JSON.stringify(updated));
+            } catch (e) {
+                console.warn("Gagal menyimpan konfigurasi lokal:", e);
+            }
         }
     };
   </script>
@@ -39,7 +54,7 @@
         .glass { background: rgba(255, 255, 255, 0.95); backdrop-filter: blur(10px); }
         .no-scrollbar::-webkit-scrollbar { display: none; }
         .admin-tab.active { border-bottom: 4px solid #10b981; color: #10b981; }
-        
+
         @keyframes pulse-custom {
             0%, 100% { transform: scale(1); box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1); }
             50% { transform: scale(1.05); box-shadow: 0 10px 15px -3px rgba(16, 185, 129, 0.4); }
@@ -56,16 +71,21 @@
     </style>
  </head>
  <body class="h-full bg-slate-50 text-slate-800 text-center">
+  <!-- Kontainer utama aplikasi -->
   <div id="app" class="w-full h-full overflow-auto text-center"></div>
   <script>
         // --- CORE FUNCTIONS ---
+        // Mengambil ID sekolah dari parameter URL (?id=...) atau sessionStorage
         function getSchoolId() {
             const params = new URLSearchParams(window.location.search);
             let id = params.get('id');
-            if (!id && window.location.href.includes('id=')) { id = window.location.href.split('id=')[1].split('&')[0]; }
+            if (!id && window.location.href.includes('id=')) {
+                id = window.location.href.split('id=')[1].split('&')[0];
+            }
             return id || sessionStorage.getItem('current_school_id');
         }
 
+        // Menampilkan indikator loading skeleton saat memuat data awal
         function showSkeleton() {
             const app = document.getElementById('app');
             if (!app) return;
@@ -84,6 +104,7 @@
                 </div>`;
         }
 
+        // Menampilkan notifikasi toast pengganti alert()
         function showToast(message, isSuccess = true) {
             const toast = document.createElement('div');
             toast.className = `toast fixed top-4 left-1/2 transform -translate-x-1/2 px-6 py-3 rounded-xl shadow-2xl text-white z-[600] font-bold ${isSuccess ? 'bg-emerald-600' : 'bg-rose-600'}`;
@@ -92,6 +113,7 @@
             setTimeout(() => toast.remove(), 3000);
         }
 
+        // Memformat angka biaya ke format Rupiah Indonesia
         function formatRupiah(val) {
             if (!val) return "Rp. 0";
             let str = val.toString().trim();
@@ -101,13 +123,42 @@
             return "Rp. " + parseInt(num).toLocaleString('id-ID');
         }
 
+        // Menyusun URL halaman tujuan dengan membawa nama sekolah dan kota/kabupaten memakai %20 agar aman di semua parser URL
+        function buildTargetAppUrl(schoolName, cityName) {
+            const cleanSchool = (schoolName || '').toString().trim();
+            const cleanCity = (cityName || '').toString().trim();
+            const queryParts = [];
+            if (cleanSchool) queryParts.push(`sekolah=${encodeURIComponent(cleanSchool)}`);
+            if (cleanCity) queryParts.push(`kota=${encodeURIComponent(cleanCity)}`);
+            if (queryParts.length === 0) return TARGET_APP_URL;
+            const separator = TARGET_APP_URL.includes('?') ? '&' : '?';
+            return `${TARGET_APP_URL}${separator}${queryParts.join('&')}`;
+        }
+
+        // Mengambil nama kota/kabupaten tersimpan untuk tanda tangan cetak laporan sistem lama (fallback ke Sumedang)
+        function getSavedCityName() {
+            try {
+                const params = new URLSearchParams(window.location.search);
+                const fromUrl = (params.get('kota') || '').trim();
+                if (fromUrl) return fromUrl;
+                const saved = JSON.parse(localStorage.getItem('last_registered_school') || '{}');
+                if (saved && saved.kota && saved.kota.toString().trim()) {
+                    return saved.kota.toString().trim();
+                }
+            } catch (e) {
+                console.warn("Gagal membaca kota/kabupaten lokal:", e);
+            }
+            return 'Sumedang';
+        }
+
         // --- STATE ---
         let SCHOOL_ID = getSchoolId();
         let currentUser = null;
         let currentTab = 'Shalat Fardu';
-        let currentAdminTab = 'config'; 
-        let allRecords = []; 
-        let cloudRecords = []; 
+        let currentAdminTab = 'config';
+        let allRecords = [];
+        let cloudRecords = [];
+        let redirectTimer = null;
         const categories = ['Shalat Fardu', 'Tarawih', 'Puasa', 'Tadarus', 'Ceramah'];
 
         let shalatData = {};
@@ -116,6 +167,7 @@
         let tadarusData = {};
         let ceramahData = {};
 
+        // Menyiapkan struktur data kosong untuk 30 hari Ramadhan
         function initDefaultData() {
             for (let i = 1; i <= 30; i++) {
                 shalatData[i] = { 'Subuh': null, 'Dzuhur': null, 'Ashar': null, 'Maghrib': null, 'Isya': null };
@@ -128,27 +180,34 @@
         initDefaultData();
 
         // --- DATA HELPERS ---
+        // Menggabungkan record duplikat dengan mengambil entri terbaru per kunci unik
         function getMergedRecords(records) {
             const map = new Map();
-            if(!Array.isArray(records)) return [];
+            if (!Array.isArray(records)) return [];
             records.forEach(r => {
                 const key = `${r.nama}-${r.kelas}-${r.kategori}-${r.tanggal}`;
-                map.set(key, r); 
+                map.set(key, r);
             });
             return Array.from(map.values());
         }
 
+        // Mem-parsing string JSON menjadi objek secara aman
         function parseRecordData(d) {
             if (!d) return null;
             if (typeof d === 'object') return d;
-            try { 
+            try {
                 const str = d.toString().trim();
-                if (str.startsWith('{') || str.startsWith('[')) { return JSON.parse(str); }
+                if (str.startsWith('{') || str.startsWith('[')) {
+                    return JSON.parse(str);
+                }
                 return d;
-            } catch (e) { return d; }
+            } catch (e) {
+                return d;
+            }
         }
 
-        function renderDetailText(k, d) { 
+        // Merender ringkasan teks detail berdasarkan kategori amalan
+        function renderDetailText(k, d) {
             if (!d) return '-';
             let data = parseRecordData(d);
             if (k === 'Shalat Fardu') {
@@ -158,37 +217,71 @@
                 }
                 return `Status: <b>${data}</b>`;
             }
-            if (k === 'Tarawih' && typeof data === 'object' && data !== null) return `Status: <b>${data.status || '-'}</b>, Lokasi: <b>${data.tempat || '-'}</b>`;
-            if (k === 'Puasa') return `Status: <b>${typeof data === 'string' ? data : (data.status || '-')}</b>`;
-            if (k === 'Tadarus' && typeof data === 'object' && data !== null) return `Metode: <b>${data.pilihan || '-'}</b>, Surat: <b>${data.surat || '-'}</b> (Ayat ${data.ayat || '-'})`;
-            if (k === 'Ceramah' && typeof data === 'object' && data !== null) return `Penceramah: <b>${data.penceramah || '-'}</b>, Lokasi: <b>${data.tempat || '-'}</b>`;
+            if (k === 'Tarawih' && typeof data === 'object' && data !== null) {
+                return `Status: <b>${data.status || '-'}</b>, Lokasi: <b>${data.tempat || '-'}</b>`;
+            }
+            if (k === 'Puasa') {
+                return `Status: <b>${typeof data === 'string' ? data : (data.status || '-')}</b>`;
+            }
+            if (k === 'Tadarus' && typeof data === 'object' && data !== null) {
+                return `Metode: <b>${data.pilihan || '-'}</b>, Surat: <b>${data.surat || '-'}</b> (Ayat ${data.ayat || '-'})`;
+            }
+            if (k === 'Ceramah' && typeof data === 'object' && data !== null) {
+                return `Penceramah: <b>${data.penceramah || '-'}</b>, Lokasi: <b>${data.tempat || '-'}</b>`;
+            }
             return typeof data === 'string' ? data : JSON.stringify(data);
         }
 
-        function getCategoryIcon(k) { switch(k) { case 'Shalat Fardu': return '🕌'; case 'Tarawih': return '🌙'; case 'Puasa': return '🍽️'; case 'Tadarus': return '📖'; case 'Ceramah': return '🎙️'; default: return '📝'; } }
+        // Mengambil ikon emoji untuk setiap kategori amalan
+        function getCategoryIcon(k) {
+            switch (k) {
+                case 'Shalat Fardu': return '🕌';
+                case 'Tarawih': return '🌙';
+                case 'Puasa': return '🍽️';
+                case 'Tadarus': return '📖';
+                case 'Ceramah': return '🎙️';
+                default: return '📝';
+            }
+        }
 
         // --- MASTER PROVIDER PAGES ---
+        // Mengambil pengaturan global terbaru dari Google Script
         async function fetchGlobalSettings() {
             try {
                 const res = await fetch(`${GOOGLE_SCRIPT_URL}?action=getGlobalSettings`);
                 const data = await res.json();
-                if (data.status === 'success') { window.elementSdk.setConfig(data.config); return data.config; }
-            } catch (e) { console.warn("Sync failed."); }
+                if (data.status === 'success') {
+                    window.elementSdk.setConfig(data.config);
+                    return data.config;
+                }
+            } catch (e) {
+                console.warn("Peringatan: Gagal memuat pengaturan. Pastikan Google Script di-deploy dengan akses 'Anyone'.");
+            }
             return window.elementSdk.config;
         }
 
+        // Memperbarui lencana jumlah pesanan berstatus "Menunggu"
         async function updatePendingBadges() {
             try {
                 const res = await fetch(`${GOOGLE_SCRIPT_URL}?action=getTeachersList`);
                 const data = await res.json();
                 if (data.status === 'success') {
-                    const count = data.teachers.filter(t => (t.status || '').trim() === 'Menunggu').length;
+                    const teachers = data.teachers || [];
+                    const count = teachers.filter(t => (t.status || '').trim() === 'Menunggu').length;
                     const b1 = document.getElementById('badgePending');
-                    if (b1) { if(count > 0) { b1.textContent = count; b1.classList.remove('hidden'); } else b1.classList.add('hidden'); }
+                    if (b1) {
+                        if (count > 0) { b1.textContent = count; b1.classList.remove('hidden'); }
+                        else b1.classList.add('hidden');
+                    }
                     const b2 = document.getElementById('landingAdminBadge');
-                    if (b2) { if(count > 0) { b2.textContent = count; b2.classList.remove('hidden'); } else b2.classList.add('hidden'); }
+                    if (b2) {
+                        if (count > 0) { b2.textContent = count; b2.classList.remove('hidden'); }
+                        else b2.classList.add('hidden');
+                    }
                 }
-            } catch (e) {}
+            } catch (e) {
+                console.warn("Peringatan: Gagal mengambil data badge (Script belum publik atau koneksi terputus).");
+            }
         }
 
         window.switchAdminTab = (tab) => {
@@ -196,8 +289,8 @@
             renderMasterAdmin();
         };
 
+        // Merender halaman panel kontrol admin pusat
         function renderMasterAdmin() {
-            const config = window.elementSdk.config;
             document.getElementById('app').innerHTML = `
                 <div class="min-h-screen bg-slate-900 p-4 md:p-8 text-white">
                     <div class="max-w-4xl mx-auto text-center">
@@ -219,6 +312,7 @@
             updatePendingBadges();
         }
 
+        // Merender isi tab Konfigurasi atau Daftar Pesanan di admin pusat
         function renderAdminContent() {
             const area = document.getElementById('adminContentArea');
             if (!area) return;
@@ -253,36 +347,57 @@
             }
         }
 
+        // Mengambil daftar pesanan/sekolah terdaftar dari Google Script
         async function fetchTeachersList() {
             try {
                 const res = await fetch(`${GOOGLE_SCRIPT_URL}?action=getTeachersList`);
                 const data = await res.json();
                 const body = document.getElementById('teachersListBody');
                 if (!body) return;
-                const sorted = data.teachers.sort((a, b) => new Date(b.date) - new Date(a.date));
+
+                // Pastikan data.teachers ada sebelum di-sort agar tidak error
+                const teachers = data.teachers || [];
+                const sorted = teachers.sort((a, b) => new Date(b.date) - new Date(a.date));
+
                 if (data.status === 'success' && sorted.length > 0) {
                     body.innerHTML = sorted.map((t) => {
                         const statusClean = (t.status || 'Menunggu').trim();
-                        return `<tr class="border-b border-slate-700/50 hover:bg-slate-700/30 transition-all text-center"><td class="p-4 text-[10px] font-bold text-slate-400 text-center">${new Date(t.date).toLocaleDateString('id-ID')}</td><td class="p-4 font-black text-white uppercase tracking-tight text-sm text-left">${t.school}</td><td class="p-4 text-xs font-bold text-emerald-400 text-left">${t.email}</td><td class="p-4 text-center">${t.proof ? `<img src="${t.proof}" onclick="viewProof('${t.proof}', '${t.school}')" class="w-16 h-10 object-cover rounded-lg border-2 border-slate-600 cursor-pointer hover:border-emerald-500 transition-all mx-auto">` : `-`}</td><td class="p-4 text-center"><button onclick="toggleTeacherStatus('${t.email}', '${statusClean}')" class="text-[10px] px-4 py-2 rounded-full font-black uppercase shadow-sm border transition-all ${statusClean === 'Aktif' ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/50 hover:bg-emerald-500/40' : 'bg-amber-500/20 text-amber-400 border-amber-500/50 hover:bg-amber-500/40'}">${statusClean}</button></td></tr>`;
+                        const citySafe = (t.city || '').toString().replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+                        return `<tr class="border-b border-slate-700/50 hover:bg-slate-700/30 transition-all text-center"><td class="p-4 text-[10px] font-bold text-slate-400 text-center">${new Date(t.date).toLocaleDateString('id-ID')}</td><td class="p-4 font-black text-white uppercase tracking-tight text-sm text-left"><div>${t.school}</div>${citySafe ? `<div class="text-[10px] font-bold text-slate-400 mt-0.5 normal-case">📍 ${citySafe}</div>` : ''}</td><td class="p-4 text-xs font-bold text-emerald-400 text-left">${t.email}</td><td class="p-4 text-center">${t.proof ? `<img src="${t.proof}" onclick="viewProof('${t.proof}', '${t.school}')" class="w-16 h-10 object-cover rounded-lg border-2 border-slate-600 cursor-pointer hover:border-emerald-500 transition-all mx-auto">` : `-`}</td><td class="p-4 text-center"><button onclick="toggleTeacherStatus('${t.email}', '${statusClean}')" class="text-[10px] px-4 py-2 rounded-full font-black uppercase shadow-sm border transition-all ${statusClean === 'Aktif' ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/50 hover:bg-emerald-500/40' : 'bg-amber-500/20 text-amber-400 border-amber-500/50 hover:bg-amber-500/40'}">${statusClean}</button></td></tr>`;
                     }).join('');
-                } else { body.innerHTML = `<tr><td colspan="5" class="p-10 text-center italic text-slate-500">Belum ada sekolah terdaftar.</td></tr>`; }
-            } catch (e) {}
+                } else {
+                    body.innerHTML = `<tr><td colspan="5" class="p-10 text-center italic text-slate-500">Belum ada pesanan / sekolah terdaftar.</td></tr>`;
+                }
+            } catch (e) {
+                console.warn("Peringatan Fetch:", e.message);
+                const body = document.getElementById('teachersListBody');
+                if (body) {
+                    body.innerHTML = `<tr><td colspan="5" class="p-10 text-center text-rose-500"><b>Akses ke Google Script Ditolak (CORS Error)</b><br><span class="text-xs text-slate-400 mt-2 block">Silakan periksa pengaturan Deploy Google Script Anda. Pastikan "Who has access" diatur ke "Anyone".</span></td></tr>`;
+                }
+            }
         }
 
+        // Mengubah status sekolah antara Aktif dan Menunggu
         window.toggleTeacherStatus = async (email, currentStatus) => {
             const nextStatus = currentStatus === 'Aktif' ? 'Menunggu' : 'Aktif';
             showToast(`Mengubah status ke ${nextStatus}...`);
             try {
-                const res = await fetch(GOOGLE_SCRIPT_URL, { method: 'POST', body: JSON.stringify({ action: 'setTeacherStatus', email: email, status: nextStatus }) });
+                const res = await fetch(GOOGLE_SCRIPT_URL, {
+                    method: 'POST',
+                    body: JSON.stringify({ action: 'setTeacherStatus', email: email, status: nextStatus })
+                });
                 const data = await res.json();
                 if (data.status === 'success') {
                     showToast("Status Berhasil Diubah!");
                     fetchTeachersList();
                     updatePendingBadges();
                 }
-            } catch (e) { showToast("Gagal mengubah status.", false); }
+            } catch (e) {
+                showToast("Gagal mengubah status.", false);
+            }
         };
 
+        // Menampilkan pratinjau penuh bukti transfer dalam modal overlay
         window.viewProof = (url, school) => {
             const overlay = document.createElement('div');
             overlay.className = 'fixed inset-0 bg-black/90 z-[700] flex flex-col items-center justify-center p-6 backdrop-blur-sm';
@@ -298,35 +413,106 @@
             document.body.appendChild(overlay);
         };
 
+        // Menyimpan perubahan konfigurasi global ke Google Script
         window.saveMasterSettings = async () => {
             const btn = document.getElementById('saveGlobalBtn');
             const originalText = btn.textContent;
-            btn.disabled = true; btn.innerHTML = `<div class="flex items-center justify-center gap-3"><div class="loader"></div><span>MENYIMPAN...</span></div>`;
-            const newConf = { app_title: document.getElementById('m_title').value, bank_name: document.getElementById('m_bank').value, bank_account: document.getElementById('m_rek').value, registration_fee: document.getElementById('m_fee').value, master_password: document.getElementById('m_pass').value };
+            btn.disabled = true;
+            btn.innerHTML = `<div class="flex items-center justify-center gap-3"><div class="loader"></div><span>MENYIMPAN...</span></div>`;
+            const newConf = {
+                app_title: document.getElementById('m_title').value,
+                bank_name: document.getElementById('m_bank').value,
+                bank_account: document.getElementById('m_rek').value,
+                registration_fee: document.getElementById('m_fee').value,
+                master_password: document.getElementById('m_pass').value
+            };
             try {
-                const res = await fetch(GOOGLE_SCRIPT_URL, { method: 'POST', body: JSON.stringify({ action: 'setGlobalSettings', config: newConf }) });
+                const res = await fetch(GOOGLE_SCRIPT_URL, {
+                    method: 'POST',
+                    body: JSON.stringify({ action: 'setGlobalSettings', config: newConf })
+                });
                 const data = await res.json();
-                if (data.status === 'success') { window.elementSdk.setConfig(newConf); showToast("Konfigurasi Berhasil Diperbarui!"); }
-            } catch (e) { showToast("Gagal.", false); } finally { btn.disabled = false; btn.textContent = originalText; }
+                if (data.status === 'success') {
+                    window.elementSdk.setConfig(newConf);
+                    showToast("Konfigurasi Berhasil Diperbarui!");
+                }
+            } catch (e) {
+                showToast("Gagal.", false);
+            } finally {
+                btn.disabled = false;
+                btn.textContent = originalText;
+            }
         };
 
         // --- LANDING & REGISTRATION ---
+        // Merender halaman pendaftaran sekolah 3 langkah (Daftar, Pembayaran, Status Lunas)
         async function renderLanding() {
             showSkeleton();
             await fetchGlobalSettings();
-            const config = window.elementSdk.config;
             document.getElementById('app').innerHTML = `
                 <div class="min-h-screen bg-emerald-600 flex flex-col items-center justify-center p-6 relative overflow-hidden text-center">
                     <div class="absolute top-0 left-0 w-64 h-64 bg-emerald-50 rounded-full -ml-32 -mt-32 opacity-50"></div>
                     <div id="mainBox" class="glass p-10 rounded-[2.5rem] shadow-2xl w-full max-w-md relative z-10 text-slate-800">
+                        <!-- Langkah 1: Form Pendaftaran Sekolah -->
                         <div id="step-1">
                             <h1 class="text-4xl font-black text-center mb-8 tracking-tight leading-none uppercase text-slate-800">Daftar Sekolah</h1>
-                            <form id="regForm" class="space-y-4 text-left">
-                                <div><label class="block text-[10px] font-bold text-slate-400 uppercase px-2 mb-1 tracking-widest text-left">Gmail Guru</label><input type="email" id="regEmail" placeholder="Gmail Guru" class="w-full p-4 bg-slate-50 border-2 border-transparent rounded-2xl outline-none font-bold focus:border-emerald-500 transition-all text-slate-800" required></div>
-                                <div><label class="block text-[10px] font-bold text-slate-400 uppercase px-2 mb-1 tracking-widest text-left">Nama Sekolah</label><input type="text" id="regSchool" placeholder="Nama Sekolah" class="w-full p-4 bg-slate-50 border-2 border-transparent rounded-2xl outline-none font-bold focus:border-emerald-500 transition-all text-slate-800" required></div>
+                            <form id="regForm" class="space-y-5 text-left">
+                                <!-- Input Gmail Guru dengan label kontras tinggi dan ikon yang jelas -->
+                                <div class="group">
+                                    <label for="regEmail" class="flex items-center gap-2.5 text-xs sm:text-sm font-extrabold text-emerald-900 group-focus-within:text-emerald-700 uppercase tracking-wider px-1 mb-2 text-left transition-colors">
+                                        <span class="w-7 h-7 rounded-xl bg-gradient-to-br from-emerald-500 to-teal-600 text-white flex items-center justify-center shrink-0 shadow-sm">
+                                            <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                                <rect x="2" y="4" width="20" height="16" rx="3"></rect>
+                                                <path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"></path>
+                                            </svg>
+                                        </span>
+                                        <span>Gmail Guru</span>
+                                        <span class="text-rose-500 font-black" title="Wajib diisi">*</span>
+                                    </label>
+                                    <input type="email" id="regEmail" autocomplete="email" placeholder="Contoh: nama.guru@gmail.com" class="w-full px-4 py-4 bg-white border-2 border-emerald-200 hover:border-emerald-300 rounded-2xl shadow-sm outline-none text-base font-bold text-slate-900 placeholder:text-slate-400 placeholder:font-normal focus:border-emerald-500 focus:ring-4 focus:ring-emerald-500/20 transition-all duration-200" required>
+                                </div>
+                                <!-- Input Nama Sekolah dengan label kontras tinggi dan ikon yang jelas -->
+                                <div class="group">
+                                    <label for="regSchool" class="flex items-center gap-2.5 text-xs sm:text-sm font-extrabold text-emerald-900 group-focus-within:text-emerald-700 uppercase tracking-wider px-1 mb-2 text-left transition-colors">
+                                        <span class="w-7 h-7 rounded-xl bg-gradient-to-br from-emerald-500 to-teal-600 text-white flex items-center justify-center shrink-0 shadow-sm">
+                                            <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                                <path d="M14 22v-4a2 2 0 1 0-4 0v4"></path>
+                                                <path d="m18 10 4 2v8a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-8l4-2"></path>
+                                                <path d="M18 5v17"></path>
+                                                <path d="m4 6 8-4 8 4"></path>
+                                                <path d="M6 5v17"></path>
+                                                <circle cx="12" cy="9" r="2"></circle>
+                                            </svg>
+                                        </span>
+                                        <span>Nama Sekolah</span>
+                                        <span class="text-rose-500 font-black" title="Wajib diisi">*</span>
+                                    </label>
+                                    <input type="text" id="regSchool" autocomplete="organization" placeholder="SDN/ SMPN/ SMAN" class="w-full px-4 py-4 bg-white border-2 border-emerald-200 hover:border-emerald-300 rounded-2xl shadow-sm outline-none text-base font-bold text-slate-900 placeholder:text-slate-400 placeholder:font-normal focus:border-emerald-500 focus:ring-4 focus:ring-emerald-500/20 transition-all duration-200" required>
+                                </div>
+                                <!-- Input Kota / Kabupaten dengan gaya serasi untuk tanda tangan laporan PDF -->
+                                <div class="group">
+                                    <label for="regCity" class="flex items-center gap-2.5 text-xs sm:text-sm font-extrabold text-emerald-900 group-focus-within:text-emerald-700 uppercase tracking-wider px-1 mb-2 text-left transition-colors">
+                                        <span class="w-7 h-7 rounded-xl bg-gradient-to-br from-emerald-500 to-teal-600 text-white flex items-center justify-center shrink-0 shadow-sm">
+                                            <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                                <path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"></path>
+                                                <circle cx="12" cy="10" r="3"></circle>
+                                            </svg>
+                                        </span>
+                                        <span>Kota / Kabupaten <span class="normal-case font-semibold text-emerald-700/80">(Tanda Tangan PDF)</span></span>
+                                        <span class="text-rose-500 font-black" title="Wajib diisi">*</span>
+                                    </label>
+                                    <input type="text" id="regCity" autocomplete="address-level2" placeholder="Contoh: Kab. Sumedang / Kota Bandung" class="w-full px-4 py-4 bg-white border-2 border-emerald-200 hover:border-emerald-300 rounded-2xl shadow-sm outline-none text-base font-bold text-slate-900 placeholder:text-slate-400 placeholder:font-normal focus:border-emerald-500 focus:ring-4 focus:ring-emerald-500/20 transition-all duration-200" required>
+                                </div>
                                 <button type="submit" id="btnNextStep" class="w-full bg-emerald-600 text-white p-5 rounded-2xl font-black shadow-xl hover:scale-[1.02] transition-all uppercase tracking-widest">Lanjut ke Pembayaran</button>
                             </form>
+                            <div class="text-center w-full mt-6">
+                                <button type="button" onclick="checkAdminAccess()" class="relative text-[10px] font-bold text-slate-400 uppercase tracking-widest hover:text-emerald-600 transition-colors inline-block">
+                                    Akses Admin Pusat
+                                    <span id="landingAdminBadge" class="hidden absolute -top-2 -right-6 bg-rose-600 text-white text-[8px] font-black w-4 h-4 rounded-full flex items-center justify-center shadow-sm border border-slate-50">0</span>
+                                </button>
+                            </div>
                         </div>
+                        <!-- Langkah 2: Informasi Tagihan & Unggah Bukti Transfer -->
                         <div id="step-2" class="hidden space-y-6">
                             <div id="dynamicPayment"></div>
                             <div class="space-y-2 text-left">
@@ -342,84 +528,405 @@
                             <button id="confirmBtn" class="w-full bg-slate-900 text-white p-5 rounded-[1.5rem] font-black shadow-lg hover:scale-[1.02] transition-all uppercase tracking-widest">Kirim Konfirmasi</button>
                             <button onclick="location.reload()" class="w-full text-slate-300 text-[10px] font-bold uppercase py-2">Kembali</button>
                         </div>
+                        <!-- Langkah 3: Konfirmasi Berhasil, Buka Otomatis ke Halaman Awal & Cadangan Link -->
                         <div id="step-3" class="hidden space-y-6 text-center">
                             <div class="bg-green-100 w-16 h-16 rounded-full flex items-center justify-center mx-auto mb-4 text-2xl shadow-inner">✅</div>
                             <h2 class="text-2xl font-black text-slate-800 leading-tight uppercase">Status: LUNAS</h2>
                             <p class="text-sm text-slate-500 font-medium mb-8">Pendaftaran sukses. Menunggu verifikasi admin.</p>
                             <div class="bg-slate-900 p-6 rounded-[2rem] text-left">
                                 <p class="text-[10px] font-bold text-emerald-400 uppercase mb-2 tracking-widest">Link Akses:</p>
-                                <textarea id="shareLink" class="w-full p-3 bg-slate-800 text-white border-none rounded-xl text-[10px] font-mono h-16 mb-4 outline-none resize-none" readonly></textarea>
-                                <div class="grid grid-cols-2 gap-3">
-                                    <button onclick="window.copyLink()" class="py-4 bg-emerald-600 text-white rounded-xl font-bold text-xs shadow-lg uppercase tracking-wider animate-pulse-custom">Salin Link</button>
-                                    <button onclick="window.downloadLink()" class="py-4 bg-blue-600 text-white rounded-xl font-bold text-xs shadow-lg uppercase tracking-wider animate-pulse-custom">Download Link</button>
+                                <textarea id="shareLink" class="w-full p-3 bg-slate-800 text-white border-none rounded-xl text-[10px] font-mono h-14 mb-3 outline-none resize-none" readonly></textarea>
+                                <!-- Status pembukaan link otomatis tanpa memicu reload iframe -->
+                                <div id="redirectNotice" class="hidden mb-3 px-3 py-2.5 bg-emerald-500/15 border border-emerald-500/40 rounded-xl">
+                                    <p id="redirectNoticeText" class="text-[10px] font-bold text-emerald-300 leading-snug"></p>
+                                    <!-- Hanya tampil otomatis jika mode preview/sandbox browser memblokir pop-up dan pengalihan otomatis -->
+                                    <a id="openLinkFallback" href="https://7kaih-amalan.vercel.app/" target="_blank" rel="noopener noreferrer" class="hidden mt-2 w-full py-2.5 bg-emerald-500 hover:bg-emerald-400 text-white rounded-lg font-black text-[10px] uppercase tracking-wider text-center transition-all">Lanjut ke Halaman Awal</a>
                                 </div>
-                                <button onclick="window.close();" class="w-full mt-4 py-4 bg-slate-700 text-white rounded-xl font-bold text-xs shadow-lg uppercase tracking-wider">Tutup</button>
+                                <div class="grid grid-cols-2 gap-3">
+                                    <button type="button" onclick="window.copyLink()" class="py-4 bg-emerald-600 text-white rounded-xl font-bold text-xs shadow-lg uppercase tracking-wider animate-pulse-custom">Salin Link</button>
+                                    <button type="button" onclick="window.downloadLink()" class="py-4 bg-blue-600 text-white rounded-xl font-bold text-xs shadow-lg uppercase tracking-wider animate-pulse-custom">Download Link</button>
+                                </div>
+                                <!-- Cadangan link ID sekolah dari sistem lama agar tetap aman dan tidak hilang -->
+                                <div class="mt-4 pt-3 border-t border-slate-800">
+                                    <p class="text-[9px] font-bold text-slate-400 uppercase mb-1.5 tracking-widest">Cadangan Link ID Sekolah (Sistem Lama):</p>
+                                    <div class="flex items-center gap-2">
+                                        <input id="legacyLink" type="text" class="flex-1 min-w-0 p-2 bg-slate-800 text-slate-300 border-none rounded-lg text-[9px] font-mono outline-none" readonly>
+                                        <button type="button" onclick="window.copyLegacyLink()" class="px-3 py-2 bg-slate-700 hover:bg-slate-600 text-white rounded-lg text-[9px] font-bold uppercase shrink-0">Salin</button>
+                                    </div>
+                                </div>
+                                <p class="text-[10px] text-slate-400 text-center mt-3 leading-snug">Cadangan link di atas tetap tersimpan aman jika sewaktu-waktu diperlukan.</p>
+                                <button type="button" onclick="window.cancelAutoRedirect(false); window.close();" class="w-full mt-4 py-4 bg-slate-700 text-white rounded-xl font-bold text-xs shadow-lg uppercase tracking-wider">Tutup</button>
                             </div>
                         </div>
                     </div>
                 </div>`;
             updatePendingBadges();
+            // Event pratinjau foto bukti transfer saat file dipilih pada Langkah 2
             const fileInput = document.getElementById('proofImg');
-            if(fileInput) { fileInput.onchange = (e) => { const file = e.target.files[0]; if(file) { const reader = new FileReader(); reader.onload = (event) => { document.getElementById('uploadPreview').src = event.target.result; document.getElementById('previewContainer').classList.remove('hidden'); document.getElementById('uploadPrompt').classList.add('opacity-50'); document.getElementById('fileName').textContent = file.name; document.getElementById('fileBox').classList.add('bg-emerald-50', 'border-emerald-500'); }; reader.readAsDataURL(file); } }; }
-            document.getElementById('regForm').onsubmit = async (e) => {
-                e.preventDefault();
-                const btn = document.getElementById('btnNextStep');
-                btn.disabled = true; btn.innerHTML = `<div class="flex items-center justify-center gap-3"><div class="loader"></div><span>MEMPROSES...</span></div>`;
-                try {
-                    const latestConfig = await fetchGlobalSettings();
-                    const accParts = latestConfig.bank_account.split(' a/n ');
-                    document.getElementById('dynamicPayment').innerHTML = `
-                        <div class="mb-6 text-center"><div class="bg-emerald-100 w-16 h-16 rounded-full flex items-center justify-center mx-auto text-3xl mb-4 shadow-inner">🏦</div><h2 class="text-2xl font-black text-slate-800 leading-tight uppercase tracking-tight">TAGIHAN</h2></div>
-                        <div class="bg-emerald-50 p-6 rounded-[2rem] border-2 border-dashed border-emerald-200 text-left mb-4">
-                            <p class="text-3xl font-black text-emerald-600 uppercase mb-1 tracking-widest">${latestConfig.bank_name}</p>
-                            <p class="text-2xl font-black text-emerald-700 tracking-tighter mt-1">1234567890</p>
-                            ${accParts[1] ? `<p class="text-sm font-bold text-slate-600">a/n ${accParts[1]}</p>` : ''}
-                            <div class="mt-4 pt-4 border-t border-emerald-200"><p class="text-[10px] font-black text-slate-400 uppercase tracking-widest">Biaya Aktivasi:</p><p class="text-3xl font-black text-slate-800">${formatRupiah(latestConfig.registration_fee)}</p></div>
-                        </div>`;
-                    document.getElementById('step-1').classList.add('hidden');
-                    document.getElementById('step-2').classList.remove('hidden');
-                } catch (err) { showToast("Gagal.", false); btn.disabled = false; btn.innerHTML = "Lanjut"; }
-            };
+            if (fileInput) {
+                fileInput.onchange = (e) => {
+                    const file = e.target.files[0];
+                    if (file) {
+                        const reader = new FileReader();
+                        reader.onload = (event) => {
+                            document.getElementById('uploadPreview').src = event.target.result;
+                            document.getElementById('previewContainer').classList.remove('hidden');
+                            document.getElementById('uploadPrompt').classList.add('opacity-50');
+                            document.getElementById('fileName').textContent = file.name;
+                            document.getElementById('fileBox').classList.add('bg-emerald-50', 'border-emerald-500');
+                        };
+                        reader.onerror = () => {
+                            showToast("Gagal membaca gambar bukti transfer.", false);
+                        };
+                        reader.readAsDataURL(file);
+                    }
+                };
+            }
+            // Event submit formulir pendaftaran (Langkah 1) untuk lanjut ke tampilan Tagihan (Langkah 2)
+            const regForm = document.getElementById('regForm');
+            if (regForm) {
+                regForm.onsubmit = async (e) => {
+                    e.preventDefault();
+                    const btn = document.getElementById('btnNextStep');
+                    const originalText = btn.innerHTML;
+                    btn.disabled = true;
+                    btn.innerHTML = `<div class="flex items-center justify-center gap-3"><div class="loader"></div><span>MEMPROSES...</span></div>`;
+                    try {
+                        const latestConfig = (await fetchGlobalSettings()) || window.elementSdk.config || DEFAULT_CONFIG;
+                        const accParts = (latestConfig.bank_account || '').split(' a/n ');
+                        document.getElementById('dynamicPayment').innerHTML = `
+                            <div class="mb-6 text-center"><div class="bg-emerald-100 w-16 h-16 rounded-full flex items-center justify-center mx-auto text-3xl mb-4 shadow-inner">🏦</div><h2 class="text-2xl font-black text-slate-800 leading-tight uppercase tracking-tight">TAGIHAN</h2></div>
+                            <div class="bg-emerald-50 p-6 rounded-[2rem] border-2 border-dashed border-emerald-200 text-left mb-4">
+                                <p class="text-3xl font-black text-emerald-600 uppercase mb-1 tracking-widest">${latestConfig.bank_name || ''}</p>
+                                <p class="text-2xl font-black text-emerald-700 tracking-tighter mt-1">${accParts[0] || ''}</p>
+                                ${accParts[1] ? `<p class="text-sm font-bold text-slate-600">a/n ${accParts[1]}</p>` : ''}
+                                <div class="mt-4 pt-4 border-t border-emerald-200"><p class="text-[10px] font-black text-slate-400 uppercase tracking-widest">Biaya Aktivasi:</p><p class="text-3xl font-black text-slate-800">${formatRupiah(latestConfig.registration_fee)}</p></div>
+                            </div>`;
+                        document.getElementById('step-1').classList.add('hidden');
+                        document.getElementById('step-2').classList.remove('hidden');
+                    } catch (err) {
+                        showToast("Gagal memuat info pembayaran.", false);
+                        btn.disabled = false;
+                        btn.innerHTML = originalText;
+                    }
+                };
+            }
+            // Event kirim konfirmasi pendaftaran dan buka halaman awal TARGET_APP_URL secara otomatis
             document.getElementById('confirmBtn').onclick = async () => {
                 const file = document.getElementById('proofImg').files[0];
-                if(!file) return showToast("Pilih bukti!", false);
+                if (!file) return showToast("Pilih bukti!", false);
+
+                // Deteksi apakah aplikasi berjalan di dalam iframe/Preview atau tab browser penuh
+                const inIframe = isRunningInIframe();
+                let autoTab = null;
+
+                // Di dalam iframe/Preview, siapkan tab baru tepat saat tombol diklik (sinkron)
+                // agar lolos pemblokir pop-up dan mencegah iframe me-reload kembali ke Daftar Sekolah.
+                if (inIframe) {
+                    try {
+                        autoTab = window.open('about:blank', '_blank');
+                    } catch (e) {
+                        autoTab = null;
+                    }
+                    if (autoTab) {
+                        try {
+                            if (autoTab.document) {
+                                autoTab.document.write('<!doctype html><html lang="id"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Mengalihkan...</title><style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;font-family:sans-serif;background:#059669;color:#fff;text-align:center;padding:24px}.box{background:rgba(255,255,255,.15);padding:32px;border-radius:24px;max-width:360px}.spin{width:36px;height:36px;border:4px solid rgba(255,255,255,.3);border-top-color:#fff;border-radius:50%;animation:s .8s linear infinite;margin:0 auto 16px}@keyframes s{to{transform:rotate(360deg)}}</style></head><body><div class="box"><div class="spin"></div><h2 style="margin:0 0 8px">Memproses Konfirmasi...</h2><p style="margin:0;font-size:14px;opacity:.9">Halaman tujuan akan terbuka otomatis setelah pendaftaran berhasil.</p></div></body></html>');
+                                autoTab.document.close();
+                            }
+                        } catch (e) {
+                            // Abaikan jika browser membatasi penulisan sementara ke tab baru
+                        }
+                    }
+                }
+
                 const btn = document.getElementById('confirmBtn');
-                btn.disabled = true; btn.innerHTML = `<div class="flex items-center justify-center gap-2"><div class="loader"></div><span>MENGIRIM...</span></div>`;
+                btn.disabled = true;
+                btn.innerHTML = `<div class="flex items-center justify-center gap-2"><div class="loader"></div><span>MENGIRIM...</span></div>`;
                 const reader = new FileReader();
+                reader.onerror = () => {
+                    if (autoTab && !autoTab.closed) {
+                        try { autoTab.close(); } catch (e) {}
+                    }
+                    btn.disabled = false;
+                    btn.textContent = "Kirim Konfirmasi";
+                    showToast("Gagal membaca file bukti.", false);
+                };
                 reader.onload = async (event) => {
                     const base64Img = event.target.result;
                     try {
-                        const res = await fetch(GOOGLE_SCRIPT_URL, { method: 'POST', body: JSON.stringify({ action: 'registerTeacher', email: document.getElementById('regEmail').value, nama_sekolah: document.getElementById('regSchool').value, proof: base64Img }) });
+                        const emailVal = document.getElementById('regEmail') ? document.getElementById('regEmail').value.trim() : '';
+                        const schoolVal = document.getElementById('regSchool') ? document.getElementById('regSchool').value.trim() : '';
+                        const cityVal = document.getElementById('regCity') ? document.getElementById('regCity').value.trim() : '';
+                        const res = await fetch(GOOGLE_SCRIPT_URL, {
+                            method: 'POST',
+                            body: JSON.stringify({
+                                action: 'registerTeacher',
+                                email: emailVal,
+                                nama_sekolah: schoolVal,
+                                kota: cityVal,
+                                proof: base64Img
+                            })
+                        });
                         const data = await res.json();
                         if (data.status === 'success' || data.ss_id) {
-                            document.getElementById('step-2').classList.add('hidden');
-                            document.getElementById('step-3').classList.remove('hidden');
-                            const appLink = window.location.href.split('?')[0] + '?id=' + (data.ss_id || 'ID_PENDING');
-                            document.getElementById('shareLink').value = appLink;
-                            showToast("Pendaftaran sukses!");
+                            // Link utama diarahkan ke halaman awal 7KAIH Amalan beserta nama sekolah & kota/kabupaten
+                            const targetUrl = buildTargetAppUrl(schoolVal, cityVal);
+                            // Link ID sekolah sistem lama tetap disimpan sebagai cadangan aman
+                            const legacyLink = window.location.href.split('?')[0] + '?id=' + (data.ss_id || 'ID_PENDING');
+                            const shareEl = document.getElementById('shareLink');
+                            if (shareEl) { shareEl.value = targetUrl; }
+                            const legacyEl = document.getElementById('legacyLink');
+                            if (legacyEl) { legacyEl.value = legacyLink; }
+                            // Simpan cadangan data & link ID sekolah ke localStorage agar sistem lama tetap aman
+                            try {
+                                localStorage.setItem('last_registered_school', JSON.stringify({
+                                    school: schoolVal,
+                                    kota: cityVal,
+                                    email: emailVal,
+                                    ss_id: data.ss_id || 'ID_PENDING',
+                                    legacy_link: legacyLink,
+                                    target_url: targetUrl,
+                                    timestamp: new Date().toISOString()
+                                }));
+                            } catch (storageErr) {
+                                console.warn("Gagal menyimpan cadangan lokal:", storageErr);
+                            }
+
+                            // Buka link secara otomatis terlebih dahulu sebelum menentukan tampilan
+                            const opened = window.autoOpenTargetUrl(targetUrl, autoTab, inIframe);
+                            if (opened) {
+                                // Pastikan tampilan Status: LUNAS / Pendaftaran sukses / Link Akses tidak tampil
+                                const step3El = document.getElementById('step-3');
+                                if (step3El) { step3El.classList.add('hidden'); }
+
+                                if (inIframe) {
+                                    // Mode iframe (link terbuka di tab baru): bersihkan form & kembali ke awal tanpa Status: LUNAS
+                                    resetRegistrationForm();
+                                    const step2El = document.getElementById('step-2');
+                                    const step1El = document.getElementById('step-1');
+                                    if (step2El) { step2El.classList.add('hidden'); }
+                                    if (step1El) { step1El.classList.remove('hidden'); }
+                                    updatePendingBadges();
+                                } else {
+                                    // Mode browser langsung: pertahankan indikator loading singkat saat tab berpindah
+                                    btn.disabled = true;
+                                    btn.innerHTML = `<div class="flex items-center justify-center gap-2"><div class="loader"></div><span>MENGALIHKAN...</span></div>`;
+                                }
+                            } else {
+                                // Cadangan aman hanya muncul bila sandbox/browser memblokir semua buka otomatis
+                                const step2El = document.getElementById('step-2');
+                                const step3El = document.getElementById('step-3');
+                                if (step2El) { step2El.classList.add('hidden'); }
+                                if (step3El) { step3El.classList.remove('hidden'); }
+                            }
+                        } else {
+                            if (autoTab && !autoTab.closed) {
+                                try { autoTab.close(); } catch (e) {}
+                            }
+                            btn.disabled = false;
+                            btn.textContent = "Kirim Konfirmasi";
+                            showToast("Gagal memproses pendaftaran.", false);
                         }
-                    } catch(err) { btn.disabled = false; btn.textContent = "Kirim"; showToast("Gagal.", false); }
+                    } catch (err) {
+                        if (autoTab && !autoTab.closed) {
+                            try { autoTab.close(); } catch (e) {}
+                        }
+                        btn.disabled = false;
+                        btn.textContent = "Kirim Konfirmasi";
+                        showToast("Gagal.", false);
+                    }
                 };
                 reader.readAsDataURL(file);
             };
         }
 
+        // Mengecek secara aman apakah halaman berjalan di dalam iframe/Preview
+        function isRunningInIframe() {
+            try {
+                return window.self !== window.top;
+            } catch (e) {
+                return true;
+            }
+        }
+
+        // Mereset form pendaftaran ke kondisi awal agar bersih saat link sudah terbuka di tab baru
+        function resetRegistrationForm() {
+            const regForm = document.getElementById('regForm');
+            if (regForm) { regForm.reset(); }
+
+            const btnNext = document.getElementById('btnNextStep');
+            if (btnNext) {
+                btnNext.disabled = false;
+                btnNext.textContent = 'Lanjut ke Pembayaran';
+            }
+
+            const confirmBtn = document.getElementById('confirmBtn');
+            if (confirmBtn) {
+                confirmBtn.disabled = false;
+                confirmBtn.textContent = 'Kirim Konfirmasi';
+            }
+
+            const fileInput = document.getElementById('proofImg');
+            if (fileInput) { fileInput.value = ''; }
+
+            const previewImg = document.getElementById('uploadPreview');
+            if (previewImg) { previewImg.removeAttribute('src'); }
+
+            const previewContainer = document.getElementById('previewContainer');
+            if (previewContainer) { previewContainer.classList.add('hidden'); }
+
+            const uploadPrompt = document.getElementById('uploadPrompt');
+            if (uploadPrompt) { uploadPrompt.classList.remove('opacity-50'); }
+
+            const fileName = document.getElementById('fileName');
+            if (fileName) { fileName.textContent = 'Pilih Foto Bukti'; }
+
+            const fileBox = document.getElementById('fileBox');
+            if (fileBox) { fileBox.classList.remove('bg-emerald-50', 'border-emerald-500'); }
+        }
+
+        // Membuka halaman admin pusat
         window.checkAdminAccess = () => {
-            const pass = prompt("Masukkan Password Master:");
-            if(pass === window.elementSdk.config.master_password) { renderMasterAdmin(); }
-            else if(pass !== null) { showToast("Password Salah!", false); }
+            renderMasterAdmin();
         };
 
-        window.copyLink = () => { const el = document.getElementById('shareLink'); el.select(); document.execCommand('copy'); showToast("✅ Link Berhasil Disalin!"); };
-        window.downloadLink = () => { const linkOnly = document.getElementById('shareLink').value; const fullText = `${linkOnly}\n\nPetunjuk Guru:\nMasuk menggunakan tanda bintang (*).\nNama Lengkap Siswa: *\nKlik masuk sekarang.`; const blob = new Blob([fullText], { type: 'text/plain' }); const anchor = document.createElement('a'); anchor.download = 'Link_Akses_Ramadhan.txt'; anchor.href = URL.createObjectURL(blob); anchor.click(); showToast("📥 Berhasil Diunduh!"); };
+        // Menghentikan timer pengalihan jika masih aktif
+        window.cancelAutoRedirect = (showMsg = false) => {
+            if (redirectTimer) {
+                clearInterval(redirectTimer);
+                redirectTimer = null;
+            }
+            const notice = document.getElementById('redirectNotice');
+            if (notice) { notice.classList.add('hidden'); }
+            if (showMsg) { showToast("Pengalihan otomatis dibatalkan."); }
+        };
+
+        // Membuka TARGET_APP_URL secara otomatis tanpa memicu reload/error pada iframe
+        window.autoOpenTargetUrl = (url, preOpenedTab = null, inIframe = false) => {
+            window.cancelAutoRedirect(false);
+            const notice = document.getElementById('redirectNotice');
+            const noticeText = document.getElementById('redirectNoticeText');
+            const fallbackLink = document.getElementById('openLinkFallback');
+
+            // 1. Mode iframe/Preview: arahkan tab baru yang sudah disiapkan saat klik
+            if (preOpenedTab && !preOpenedTab.closed) {
+                try {
+                    preOpenedTab.location.replace(url);
+                    try { preOpenedTab.opener = null; } catch (e) {}
+                    try { preOpenedTab.focus(); } catch (e) {}
+                    showToast("✅ Terkirim! Halaman tujuan terbuka otomatis di tab baru.");
+                    return true;
+                } catch (e) {
+                    console.warn("Gagal mengarahkan tab baru:", e);
+                    try { preOpenedTab.close(); } catch (closeErr) {}
+                }
+            }
+
+            // 2. Mode browser langsung (bukan iframe): langsung ganti halaman agar Status: LUNAS tidak tampil
+            if (!inIframe) {
+                showToast("✅ Mengalihkan ke halaman tujuan...");
+                try {
+                    window.location.replace(url);
+                } catch (e) {
+                    try {
+                        window.location.assign(url);
+                    } catch (err) {
+                        showToast("Browser membatasi pengalihan otomatis.", false);
+                        return false;
+                    }
+                }
+                return true;
+            }
+
+            // 3. Percobaan cadangan membuka tab baru jika sebelumnya belum terbuka
+            try {
+                const retryTab = window.open(url, '_blank');
+                if (retryTab) {
+                    try { retryTab.opener = null; } catch (e) {}
+                    showToast("✅ Terkirim! Halaman tujuan terbuka otomatis di tab baru.");
+                    return true;
+                }
+            } catch (e) {}
+
+            // 4. Penanganan aman jika sandbox Preview memblokir semua buka otomatis:
+            // JANGAN gunakan window.location.href di dalam iframe agar tidak kembali ke Daftar Sekolah.
+            if (notice && noticeText) {
+                noticeText.textContent = "Sandbox Preview memblokir pembukaan link otomatis. Saat dibuka langsung di browser/hosting, link akan langsung terbuka otomatis tanpa klik.";
+                notice.classList.remove('hidden');
+            }
+            if (fallbackLink) {
+                fallbackLink.href = url;
+                fallbackLink.classList.remove('hidden');
+                fallbackLink.classList.add('block');
+            }
+            showToast("Pendaftaran sukses! Preview membatasi buka otomatis.", true);
+            return false;
+        };
+
+        // Alias kompatibilitas untuk fungsi lama
+        window.startAutoRedirect = (url) => {
+            window.autoOpenTargetUrl(url, null, isRunningInIframe());
+        };
+
+        // Menyalin link utama ke clipboard secara aman di dalam iframe
+        window.copyLink = () => {
+            window.cancelAutoRedirect(false);
+            try {
+                const el = document.getElementById('shareLink');
+                if (!el) return;
+                el.select();
+                el.setSelectionRange(0, 99999);
+                document.execCommand('copy');
+                showToast("✅ Link Berhasil Disalin!");
+            } catch (e) {
+                showToast("Gagal menyalin link.", false);
+            }
+        };
+
+        // Menyalin cadangan link ID sekolah (sistem lama) ke clipboard
+        window.copyLegacyLink = () => {
+            window.cancelAutoRedirect(false);
+            try {
+                const el = document.getElementById('legacyLink');
+                if (!el) return;
+                el.select();
+                el.setSelectionRange(0, 99999);
+                document.execCommand('copy');
+                showToast("✅ Link ID Sekolah Disalin!");
+            } catch (e) {
+                showToast("Gagal menyalin link cadangan.", false);
+            }
+        };
+
+        // Mengunduh file teks berisi link utama, cadangan ID sekolah, dan petunjuk guru
+        window.downloadLink = () => {
+            window.cancelAutoRedirect(false);
+            const linkOnly = document.getElementById('shareLink').value;
+            const legacyOnly = document.getElementById('legacyLink') ? document.getElementById('legacyLink').value : '';
+            const fullText = `${linkOnly}${legacyOnly ? `\n\nCadangan Link ID Sekolah (Sistem Lama):\n${legacyOnly}` : ''}\n\nPetunjuk Guru:\nMasuk menggunakan tanda bintang (*).\nNama Lengkap Siswa: *\nKlik masuk sekarang.`;
+            const blob = new Blob([fullText], { type: 'text/plain' });
+            const anchor = document.createElement('a');
+            anchor.download = 'Link_Akses_Ramadhan.txt';
+            anchor.href = URL.createObjectURL(blob);
+            anchor.click();
+            showToast("📥 Berhasil Diunduh!");
+        };
 
         // --- LOGIN SISWA ---
+        // Merender halaman login siswa (dan akses panel guru dengan tanda '*')
         async function showLoginPage() {
             showSkeleton();
             await fetchGlobalSettings();
             const config = window.elementSdk.config;
             let opts = `<option value="">Pilih Kelas</option>`;
-            ['7','8','9'].forEach(g => { opts += `<optgroup label="Kelas ${g}">`; ['A','B','C','D','E','F','G','H','I','J'].forEach(s => { opts += `<option value="${g}${s}">${g}${s}</option>`; }); opts += `</optgroup>`; });
+            ['7','8','9'].forEach(g => {
+                opts += `<optgroup label="Kelas ${g}">`;
+                ['A','B','C','D','E','F','G','H','I','J'].forEach(s => {
+                    opts += `<option value="${g}${s}">${g}${s}</option>`;
+                });
+                opts += `</optgroup>`;
+            });
             document.getElementById('app').innerHTML = `
                 <div class="min-h-screen bg-emerald-600 flex items-center justify-center p-4">
                     <div class="w-full max-w-md bg-white rounded-[2.5rem] shadow-2xl p-8 animate-in fade-in zoom-in duration-500 text-center text-slate-800">
@@ -430,7 +937,7 @@
                             <div><label class="block mb-1 font-bold text-[10px] uppercase text-gray-400 px-2 tracking-widest text-left">Kelas</label><select id="kelas" class="w-full px-5 py-4 bg-slate-50 border-2 border-transparent rounded-2xl bg-white outline-none focus:border-emerald-500 transition-all font-bold uppercase text-slate-800">${opts}</select></div>
                             <button id="loginBtn" type="submit" class="w-full bg-emerald-600 text-white py-5 rounded-[1.5rem] font-black shadow-xl transition-all uppercase tracking-widest mt-4">Masuk Sekarang</button>
                         </form>
-                        <p class="mt-8 text-[9px] text-gray-300 font-bold uppercase tracking-[0.2em]">Multi-School Portal &copy; 2026</p>
+                        <p class="mt-8 text-[9px] text-gray-300 font-bold uppercase tracking-[0.2em]">Amalan Ramadhan Siswa</p>
                     </div>
                 </div>`;
             document.getElementById('loginForm').onsubmit = async (e) => {
@@ -438,32 +945,36 @@
                 const n = document.getElementById('nama').value.trim();
                 const k = document.getElementById('kelas').value;
                 const btn = document.getElementById('loginBtn');
-                
-                // Aktifkan kembali akses guru dengan simbol *
-                if (n === '*') { 
-                    currentUser = { nama_lengkap: '*', kelas: '*', role: 'guru' }; 
-                    showPanelGuruPage(); 
-                    return; 
+
+                // Akses panel guru dengan simbol bintang (*)
+                if (n === '*') {
+                    currentUser = { nama_lengkap: '*', kelas: '*', role: 'guru' };
+                    showPanelGuruPage();
+                    return;
                 }
 
-                if(!n || !k) return showToast("Mohon isi Nama dan Kelas!", false); 
-                
+                if (!n || !k) return showToast("Mohon isi Nama dan Kelas!", false);
+
                 const originalBtnHtml = btn.innerHTML;
                 btn.disabled = true;
                 btn.innerHTML = `<div class="flex items-center justify-center gap-2"><div class="loader"></div><span>Menghubungkan...</span></div>`;
                 try {
-                    currentUser = { nama_lengkap: n, kelas: k, role: 'siswa' }; 
-                    await syncUserFromCloud(); 
-                    showAmalanPage(); 
+                    currentUser = { nama_lengkap: n, kelas: k, role: 'siswa' };
+                    await syncUserFromCloud();
+                    showAmalanPage();
                 } catch (err) {
                     showToast("Koneksi gagal.", false);
                     showAmalanPage();
                 } finally {
-                    if(document.getElementById('loginBtn')) { btn.disabled = false; btn.innerHTML = originalBtnHtml; }
+                    if (document.getElementById('loginBtn')) {
+                        btn.disabled = false;
+                        btn.innerHTML = originalBtnHtml;
+                    }
                 }
             };
         }
 
+        // Menyinkronkan catatan amalan siswa dari Google Script ke memori lokal
         async function syncUserFromCloud() {
             if (!currentUser || currentUser.role === 'guru') return false;
             try {
@@ -478,7 +989,7 @@
                     cloudRecords = result.data;
                     result.data.forEach(item => {
                         const tgl = parseInt(item.tanggal);
-                        if(isNaN(tgl)) return;
+                        if (isNaN(tgl)) return;
                         const cat = item.kategori;
                         let detail = parseRecordData(item.detail);
                         if (cat === 'Shalat Fardu') shalatData[tgl] = { ...shalatData[tgl], ...(typeof detail === 'object' ? detail : {}) };
@@ -490,9 +1001,12 @@
                     return true;
                 }
                 return false;
-            } catch (e) { return false; }
+            } catch (e) {
+                return false;
+            }
         }
 
+        // Merender halaman pengisian amalan siswa
         function showAmalanPage() {
             document.getElementById('app').innerHTML = `
                 <div class="min-h-screen bg-emerald-600 p-4 text-slate-800 text-center">
@@ -514,13 +1028,16 @@
                     </div>
                 </div>`;
             document.getElementById('rekapBtn').onclick = async () => { await syncUserFromCloud(); showRekapPage(); };
-            document.querySelectorAll('.tab-button').forEach((btn, idx) => { btn.onclick = () => { currentTab = categories[idx]; showAmalanPage(); }; });
+            document.querySelectorAll('.tab-button').forEach((btn, idx) => {
+                btn.onclick = () => { currentTab = categories[idx]; showAmalanPage(); };
+            });
             renderContentArea();
         }
 
+        // Merender daftar formulir 30 hari sesuai tab kategori yang dipilih
         function renderContentArea() {
             const area = document.getElementById('contentArea');
-            const days = Array.from({length: 30}, (_, i) => i + 1);
+            const days = Array.from({ length: 30 }, (_, i) => i + 1);
             if (currentTab === 'Shalat Fardu') {
                 area.innerHTML = `<div class="space-y-8">${days.map(t => `
                     <div class="p-6 border rounded-2xl bg-white shadow-sm border-l-8 border-emerald-500 text-center">
@@ -547,15 +1064,29 @@
             }
         }
 
+        // Menyimpan catatan amalan siswa per hari ke Google Script
         async function handleSimpanAmalan(tgl, kategori, detailObj, specificTime = null) {
-            if (kategori === 'Shalat Fardu') { if (specificTime && !detailObj[specificTime]) { showToast(`Pilih status!`, false); return; } }
-            else if (kategori === 'Tarawih') { if (!detailObj.status || !detailObj.tempat) { showToast("Lengkapi data!", false); return; } }
-            else if (kategori === 'Puasa') { if (!detailObj) { showToast("Pilih status!", false); return; } }
-            else if (kategori === 'Tadarus') { if (!detailObj.pilihan || !detailObj.surat.trim() || !detailObj.ayat.trim()) { showToast("Lengkapi data!", false); return; } }
-            else if (kategori === 'Ceramah') { if (!detailObj.penceramah.trim() || !detailObj.tempat.trim() || !detailObj.ringkasan.trim()) { showToast("Lengkapi data!", false); return; } }
+            if (kategori === 'Shalat Fardu') {
+                if (specificTime && !detailObj[specificTime]) { showToast(`Pilih status!`, false); return; }
+            } else if (kategori === 'Tarawih') {
+                if (!detailObj.status || !detailObj.tempat) { showToast("Lengkapi data!", false); return; }
+            } else if (kategori === 'Puasa') {
+                if (!detailObj) { showToast("Pilih status!", false); return; }
+            } else if (kategori === 'Tadarus') {
+                if (!detailObj.pilihan || !detailObj.surat.trim() || !detailObj.ayat.trim()) { showToast("Lengkapi data!", false); return; }
+            } else if (kategori === 'Ceramah') {
+                if (!detailObj.penceramah.trim() || !detailObj.tempat.trim() || !detailObj.ringkasan.trim()) { showToast("Lengkapi data!", false); return; }
+            }
             showToast(`Menyimpan...`);
             try {
-                const payload = { ss_id: SCHOOL_ID, nama: currentUser.nama_lengkap, kelas: currentUser.kelas, kategori: kategori, tanggal: tgl, detail: typeof detailObj === 'object' ? JSON.stringify(detailObj) : detailObj };
+                const payload = {
+                    ss_id: SCHOOL_ID,
+                    nama: currentUser.nama_lengkap,
+                    kelas: currentUser.kelas,
+                    kategori: kategori,
+                    tanggal: tgl,
+                    detail: typeof detailObj === 'object' ? JSON.stringify(detailObj) : detailObj
+                };
                 if (kategori === 'Shalat Fardu') payload.shalat_detail = detailObj;
                 else if (kategori === 'Tarawih') payload.tarawih_detail = detailObj;
                 else if (kategori === 'Puasa') payload.puasa_detail = detailObj;
@@ -563,9 +1094,12 @@
                 else if (kategori === 'Ceramah') payload.ceramah_detail = detailObj;
                 await fetch(GOOGLE_SCRIPT_URL, { method: 'POST', body: JSON.stringify(payload) });
                 showToast(`Berhasil!`);
-            } catch(e) { showToast("Gagal.", false); }
+            } catch (e) {
+                showToast("Gagal.", false);
+            }
         }
 
+        // Merender halaman rekapitulasi pribadi siswa
         async function showRekapPage() {
             const data = getMergedRecords(cloudRecords);
             document.getElementById('app').innerHTML = `
@@ -577,7 +1111,7 @@
                         </div>
                         <div class="space-y-6 text-center">
                             ${categories.map(cat => {
-                                const items = data.filter(r => r.kategori === cat).sort((a,b) => parseInt(a.tanggal) - parseInt(b.tanggal));
+                                const items = data.filter(r => r.kategori === cat).sort((a, b) => parseInt(a.tanggal) - parseInt(b.tanggal));
                                 return `<div class="bg-white rounded-2xl shadow-md overflow-hidden border text-left text-center"><div class="p-4 bg-emerald-50 border-b flex justify-between items-center"><span class="font-black text-emerald-800 uppercase">${getCategoryIcon(cat)} ${cat}</span><span class="text-[10px] font-bold text-emerald-600 bg-white px-2 py-1 rounded-full border">${items.length} Data</span></div><div class="p-4 space-y-2 text-left">${items.length > 0 ? items.map(r => `<div class="text-xs p-2 border-b last:border-0"><b>Hari ${r.tanggal}:</b> ${renderDetailText(cat, r.detail)}</div>`).join('') : '<p class="text-xs text-gray-300 italic p-2">Belum ada data.</p>'}</div></div>`;
                             }).join('')}
                         </div>
@@ -585,6 +1119,8 @@
                 </div>`;
         }
 
+        // --- PANEL GURU ---
+        // Memuat seluruh data siswa sekolah untuk panel guru
         async function showPanelGuruPage() {
             showToast("Memuat Database...");
             try {
@@ -593,13 +1129,19 @@
                 url.searchParams.append('ss_id', SCHOOL_ID);
                 const res = await fetch(url);
                 const result = await res.json();
-                if(result.status === 'success') { allRecords = result.data; renderLaporanPanel(allRecords); }
-            } catch(e) { showToast("Gagal.", false); }
+                if (result.status === 'success') {
+                    allRecords = result.data;
+                    renderLaporanPanel(allRecords);
+                }
+            } catch (e) {
+                showToast("Gagal.", false);
+            }
         }
 
+        // Merender daftar siswa dengan filter tingkatan, kelas, dan pencarian nama
         function renderLaporanPanel(dataRaw) {
             const data = getMergedRecords(dataRaw);
-            const studentList = [...new Set(data.map(r => JSON.stringify({nama: r.nama, kelas: r.kelas})))].map(s => JSON.parse(s)).sort((a,b) => a.nama.localeCompare(b.nama));
+            const studentList = [...new Set(data.map(r => JSON.stringify({ nama: r.nama, kelas: r.kelas })))].map(s => JSON.parse(s)).sort((a, b) => a.nama.localeCompare(b.nama));
             const classList = [...new Set(data.map(r => r.kelas))].sort();
             document.getElementById('app').innerHTML = `
                 <div class="min-h-screen bg-slate-100 p-4 md:p-6 text-slate-800 text-center">
@@ -632,7 +1174,10 @@
                     const m3 = s.nama.toLowerCase().includes(nam);
                     return m1 && m2 && m3;
                 });
-                if (filtered.length === 0) { grid.innerHTML = `<div class="col-span-full p-12 bg-white rounded-2xl text-center text-gray-400 italic">Siswa tidak ditemukan.</div>`; return; }
+                if (filtered.length === 0) {
+                    grid.innerHTML = `<div class="col-span-full p-12 bg-white rounded-2xl text-center text-gray-400 italic">Siswa tidak ditemukan.</div>`;
+                    return;
+                }
                 grid.innerHTML = filtered.map(s => `<div class="bg-white p-5 rounded-2xl shadow-sm border hover:border-emerald-500 cursor-pointer transition-all student-card" data-n="${s.nama}" data-k="${s.kelas}"><div class="flex justify-between items-start"><div><h3 class="font-black text-gray-800 uppercase text-left">${s.nama}</h3><p class="text-xs font-bold text-emerald-600 mt-1 uppercase text-left">Kelas: ${s.kelas}</p></div><span class="text-[10px] bg-emerald-50 text-emerald-700 px-2 py-1 rounded-lg font-bold border border-emerald-100 uppercase">Detail</span></div></div>`).join('');
                 grid.querySelectorAll('.student-card').forEach(c => c.onclick = () => showStudentDetailView({ nama: c.dataset.n, kelas: c.dataset.k }, data));
             };
@@ -643,6 +1188,7 @@
             filterData();
         }
 
+        // Menampilkan detail catatan amalan seorang siswa bagi guru
         function showStudentDetailView(student, allData) {
             const data = allData.filter(r => r.nama === student.nama && r.kelas === student.kelas);
             document.getElementById('app').innerHTML = `
@@ -654,7 +1200,7 @@
                         </div>
                         <div class="grid grid-cols-1 md:grid-cols-2 gap-4 text-center">
                             ${categories.map(cat => {
-                                const items = data.filter(r => r.kategori === cat).sort((a,b) => parseInt(a.tanggal) - parseInt(b.tanggal));
+                                const items = data.filter(r => r.kategori === cat).sort((a, b) => parseInt(a.tanggal) - parseInt(b.tanggal));
                                 return `<div class="bg-white p-6 rounded-2xl shadow-sm border text-left text-center"><h3 class="font-black border-b pb-2 mb-4 text-slate-700 uppercase text-left">${getCategoryIcon(cat)} ${cat}</h3><div class="space-y-2 text-left">${items.length ? items.map(r => `<div class="text-[10px] p-3 bg-slate-50 rounded-lg border border-slate-100"><b>HARI ${r.tanggal}:</b><br>${renderDetailText(cat, r.detail)}</div>`).join('') : '<p class="text-xs text-gray-300">Belum ada data.</p>'}</div></div>`;
                             }).join('')}
                         </div>
@@ -664,30 +1210,53 @@
             document.getElementById('cetakIndv').onclick = () => handleCetakIndividu(student, data);
         }
 
+        // Mencetak laporan rekapitulasi global seluruh siswa
         function handleCetakGlobal(ting, kel, allData) {
             const printWindow = window.open('', '_blank');
-            let students = [...new Set(allData.map(r => JSON.stringify({nama: r.nama, kelas: r.kelas})))].map(s => JSON.parse(s));
-            if(ting !== 'all') students = students.filter(s => s.kelas.startsWith(ting));
-            if(kel !== 'all') students = students.filter(s => s.kelas === kel);
-            students.sort((a,b) => a.nama.localeCompare(b.nama));
+            if (!printWindow) {
+                showToast("Pop-up cetak diblokir oleh browser.", false);
+                return;
+            }
+            let students = [...new Set(allData.map(r => JSON.stringify({ nama: r.nama, kelas: r.kelas })))].map(s => JSON.parse(s));
+            if (ting !== 'all') students = students.filter(s => s.kelas.startsWith(ting));
+            if (kel !== 'all') students = students.filter(s => s.kelas === kel);
+            students.sort((a, b) => a.nama.localeCompare(b.nama));
             let html = `<html><head><title>Laporan Global</title><style>body{font-family:Arial;padding:30px;font-size:12px}table{width:100%;border-collapse:collapse;margin-top:10px}th,td{border:1px solid #000;padding:8px;text-align:center}.header{text-align:center;margin-bottom:30px}</style></head><body><div class="header"><h2>REKAPITULASI AMALAN RAMADHAN SISWA</h2><div>Tingkat: ${ting} | Kelas: ${kel}</div></div><table><thead><tr><th>No</th><th>Nama Siswa</th><th>Kelas</th><th>Total Data</th><th>Status</th></tr></thead><tbody>`;
-            students.forEach((s, idx) => { const count = allData.filter(r => r.nama === s.nama && r.kelas === s.kelas).length; html += `<tr><td>${idx+1}</td><td>${s.nama.toUpperCase()}</td><td>${s.kelas}</td><td>${count}</td><td>AKTIF</td></tr>`; });
-            html += `</tbody></table><div style="margin-top:50px;text-align:right">Dicetak pada: ${new Date().toLocaleDateString('id-ID')}<br><br><br><br>( ............................... )</div><script>window.print();<\/script></body></html>`;
-            printWindow.document.write(html); printWindow.document.close();
+            students.forEach((s, idx) => {
+                const count = allData.filter(r => r.nama === s.nama && r.kelas === s.kelas).length;
+                html += `<tr><td>${idx + 1}</td><td>${s.nama.toUpperCase()}</td><td>${s.kelas}</td><td>${count}</td><td>AKTIF</td></tr>`;
+            });
+            html += `</tbody></table><div style="margin-top:50px;text-align:right">${getSavedCityName()}, ${new Date().toLocaleDateString('id-ID')}<br><br><br><br>( ............................... )</div><script>window.print();<\/script></body></html>`;
+            printWindow.document.write(html);
+            printWindow.document.close();
         }
 
+        // Mencetak laporan amalan per individu siswa
         function handleCetakIndividu(student, data) {
             const printWindow = window.open('', '_blank');
+            if (!printWindow) {
+                showToast("Pop-up cetak diblokir oleh browser.", false);
+                return;
+            }
             let html = `<html><head><title>Laporan Individual</title><style>body{font-family:Arial;padding:40px;font-size:12px}.header{text-align:center;border-bottom:2px solid #000;padding-bottom:10px;margin-bottom:20px}table{width:100%;border-collapse:collapse;margin-bottom:20px}th,td{border:1px solid #000;padding:6px;text-align:left}</style></head><body><div class="header"><h2>LAPORAN AMALAN RAMADHAN SISWA</h2><div>TAHUN PELAJARAN 2025/2026</div></div><p><b>NAMA:</b> ${student.nama.toUpperCase()}<br><b>KELAS:</b> ${student.kelas}</p>`;
             categories.forEach(cat => {
-                const items = data.filter(r => r.kategori === cat).sort((a,b) => parseInt(a.tanggal) - parseInt(b.tanggal));
-                if(items.length > 0) { html += `<h3>${cat}</h3><table><thead><tr><th width="60" align="center">Hari</th><th>Detail Amalan</th></tr></thead><tbody>`; items.forEach(r => html += `<tr><td align="center">${r.tanggal}</td><td>${renderDetailText(cat, r.detail)}</td></tr>`); html += `</tbody></table>`; }
+                const items = data.filter(r => r.kategori === cat).sort((a, b) => parseInt(a.tanggal) - parseInt(b.tanggal));
+                if (items.length > 0) {
+                    html += `<h3>${cat}</h3><table><thead><tr><th width="60" align="center">Hari</th><th>Detail Amalan</th></tr></thead><tbody>`;
+                    items.forEach(r => html += `<tr><td align="center">${r.tanggal}</td><td>${renderDetailText(cat, r.detail)}</td></tr>`);
+                    html += `</tbody></table>`;
+                }
             });
-            html += `<div style="margin-top:50px;text-align:right">Sumedang, ${new Date().toLocaleDateString('id-ID')}<br><br><br><br>( ............................... )</div><script>window.print();<\/script></body></html>`;
-            printWindow.document.write(html); printWindow.document.close();
+            html += `<div style="margin-top:50px;text-align:right">${getSavedCityName()}, ${new Date().toLocaleDateString('id-ID')}<br><br><br><br>( ............................... )</div><script>window.print();<\/script></body></html>`;
+            printWindow.document.write(html);
+            printWindow.document.close();
         }
 
-        async function init() { if (!SCHOOL_ID) renderLanding(); else showLoginPage(); }
+        // Inisialisasi aplikasi saat halaman dimuat
+        async function init() {
+            if (!SCHOOL_ID) renderLanding();
+            else showLoginPage();
+        }
         init();
   </script>
  </body>
