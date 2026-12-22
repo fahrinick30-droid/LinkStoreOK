@@ -436,7 +436,8 @@
                     <div id="mainBox" class="glass p-10 rounded-[2.5rem] shadow-2xl w-full max-w-md relative z-10 text-slate-800">
                         <!-- Langkah 1: Form Pendaftaran Sekolah -->
                         <div id="step-1">
-                            <h1 class="text-4xl font-black text-center mb-8 tracking-tight leading-none uppercase text-slate-800">Daftar Sekolah</h1>
+                            <!-- Judul mendukung ketukan rahasia 5x cepat untuk membuka panel admin pusat -->
+                            <h1 id="landingTitle" onclick="window.handleSecretAdminTap()" class="text-4xl font-black text-center mb-8 tracking-tight leading-none uppercase text-slate-800 select-none cursor-default">Daftar Sekolah</h1>
                             <form id="regForm" class="space-y-5 text-left">
                                 <!-- Input Gmail Guru dengan label kontras tinggi dan ikon yang jelas -->
                                 <div class="group">
@@ -472,7 +473,8 @@
                                 </div>
                                 <button type="submit" id="btnNextStep" class="w-full bg-emerald-600 text-white p-5 rounded-2xl font-black shadow-xl hover:scale-[1.02] transition-all uppercase tracking-widest">Lanjut ke Pembayaran</button>
                             </form>
-                            <div class="text-center w-full mt-6">
+                            <!-- Tombol Akses Admin Pusat disembunyikan dari publik, namun seluruh elemen & fungsinya tetap aman -->
+                            <div id="adminAccessWrapper" class="hidden text-center w-full mt-6">
                                 <button type="button" onclick="checkAdminAccess()" class="relative text-[10px] font-bold text-slate-400 uppercase tracking-widest hover:text-emerald-600 transition-colors inline-block">
                                     Akses Admin Pusat
                                     <span id="landingAdminBadge" class="hidden absolute -top-2 -right-6 bg-rose-600 text-white text-[8px] font-black w-4 h-4 rounded-full flex items-center justify-center shadow-sm border border-slate-50">0</span>
@@ -749,6 +751,24 @@
             const fileBox = document.getElementById('fileBox');
             if (fileBox) { fileBox.classList.remove('bg-emerald-50', 'border-emerald-500'); }
         }
+
+        // Menyimpan hitungan ketukan rahasia pada judul "Daftar Sekolah"
+        let secretAdminTapCount = 0;
+        let secretAdminTapTimer = null;
+
+        // Membuka akses admin pusat secara diam-diam dengan mengetuk judul "Daftar Sekolah" 5 kali cepat
+        window.handleSecretAdminTap = () => {
+            secretAdminTapCount += 1;
+            clearTimeout(secretAdminTapTimer);
+            if (secretAdminTapCount >= 5) {
+                secretAdminTapCount = 0;
+                window.checkAdminAccess();
+                return;
+            }
+            secretAdminTapTimer = setTimeout(() => {
+                secretAdminTapCount = 0;
+            }, 2000);
+        };
 
         // Membuka halaman admin pusat
         window.checkAdminAccess = () => {
@@ -1218,6 +1238,17 @@
 
         // Inisialisasi aplikasi saat halaman dimuat
         async function init() {
+            try {
+                // Jalur akses rahasia admin melalui parameter URL (?admin=1)
+                const params = new URLSearchParams(window.location.search);
+                if (params.get('admin') === '1') {
+                    await fetchGlobalSettings();
+                    window.checkAdminAccess();
+                    return;
+                }
+            } catch (e) {
+                console.warn("Gagal membaca parameter URL:", e);
+            }
             if (!SCHOOL_ID) renderLanding();
             else showLoginPage();
         }
